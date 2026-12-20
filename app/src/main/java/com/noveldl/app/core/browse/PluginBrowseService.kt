@@ -87,7 +87,7 @@ class PluginBrowseService @Inject constructor(
         pageNo: Int,
     ): Result<List<NovelItem>> = runSuspendCatching {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@runCatching emptyList()
+        if (trimmed.isEmpty()) return@runSuspendCatching emptyList()
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
@@ -180,7 +180,7 @@ class PluginBrowseService @Inject constructor(
         totalPages: Int,
         onPageLoaded: suspend (page: Int, chapters: List<ChapterItem>) -> Unit,
     ): Result<Unit> = runSuspendCatching {
-        if (startPage > totalPages) return@runCatching
+        if (startPage > totalPages) return@runSuspendCatching
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
         jsRuntime.openSession(pluginId, script).use { session ->
             for (page in startPage..totalPages) {
