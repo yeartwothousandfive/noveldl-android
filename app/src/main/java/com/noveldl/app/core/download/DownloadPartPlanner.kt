@@ -11,7 +11,7 @@ data class PlannedPart<T>(
 )
 
 /**
- * Splits a list of pending chapters into balanced contiguous segments for VidMate-style
+ * Splits a list of pending chapters into balanced contiguous segments for
  * multi-part parallel downloading.
  */
 object DownloadPartPlanner {

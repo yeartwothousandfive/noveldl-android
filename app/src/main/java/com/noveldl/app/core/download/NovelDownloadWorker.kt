@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Resilient foreground [CoroutineWorker] that drains queued novel download jobs sequentially,
- * splitting each job's pending chapters into up to `N` concurrent VidMate-style download parts
+ * splitting each job's pending chapters into up to `N` concurrent download parts
  * (with work-stealing tail finish), caching every chapter on disk, pausing cleanly across all
  * lanes on Cloudflare challenges, applying adaptive 429 cooldowns, and packaging clean EPUB 3
  * volume(s) exported to `filesDir/exports/` and `Downloads/NovelDL/`.

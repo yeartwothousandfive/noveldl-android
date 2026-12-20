@@ -2,7 +2,7 @@
 
 # NovelDL
 
-**A 100% native Android web-novel-to-EPUB 3 downloader with VidMate-style multi-part parallel crawling, import-only LNReader JS plugins, and Material You — built with Kotlin & Jetpack Compose.**
+**A 100% native Android web-novel-to-EPUB 3 downloader with multi-part parallel crawling, import-only LNReader JS plugins, and Material You — built with Kotlin & Jetpack Compose.**
 
 [![Android CI](https://github.com/yeartwothousandfive/noveldl-android/actions/workflows/ci.yml/badge.svg)](https://github.com/yeartwothousandfive/noveldl-android/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/yeartwothousandfive/noveldl-android?color=2DD4BF&label=Release)](https://github.com/yeartwothousandfive/noveldl-android/releases)
@@ -40,7 +40,7 @@
 
 ## Highlights
 
-- **Multi-Part Parallel Downloader (VidMate-Style Split Connections):**
+- **Multi-Part Parallel Downloader (Split Connections):**
   - Splits pending chapters across **1x–6x concurrent download parts** (each running its own isolated QuickJS session) with work-stealing tail finish, live segmented per-part progress bars, and rolling `ch/s` throughput readout.
   - Built-in anti-ban safeguards: staggered lane startup, configurable polite request delay, automatic **HTTP 429 rate-limit cooldown**, global consecutive-failure circuit breaker, and instant cross-lane pause on Cloudflare challenges.
 - **Resilient `WorkManager` Queue & Per-Chapter Caching:**
