@@ -49,6 +49,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import com.noveldl.app.core.browse.NovelUrlMatcher
+import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.CloudflareDetector
 import com.noveldl.app.core.network.PersistentCookieJar
 import com.noveldl.app.core.network.UserAgentProvider
@@ -59,6 +60,7 @@ import javax.inject.Inject
 class CloudflareWebViewViewModel @Inject constructor(
     private val cookieJar: PersistentCookieJar,
     private val userAgentProvider: UserAgentProvider,
+    private val logger: AppLogger,
 ) : ViewModel() {
 
     val userAgent: String
@@ -68,16 +70,20 @@ class CloudflareWebViewViewModel @Inject constructor(
         val cookieManager = CookieManager.getInstance()
         cookieManager.flush()
         var hasClearance = false
+        var syncedHosts = 0
         for (url in urls.distinct()) {
             if (url.isBlank()) continue
             val rawCookie = cookieManager.getCookie(url)
             if (!rawCookie.isNullOrBlank()) {
                 cookieJar.importCookieHeader(url, rawCookie)
+                syncedHosts++
             }
             if (cookieJar.hasClearanceCookie(url)) {
                 hasClearance = true
             }
         }
+        val host = NovelUrlMatcher.extractDisplayHost(urls.lastOrNull() ?: urls.firstOrNull())
+        logger.i("WebView", "Synced cookies for $host ($syncedHosts URL(s), clearance=$hasClearance)")
         return hasClearance
     }
 }

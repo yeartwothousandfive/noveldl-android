@@ -11,10 +11,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -37,14 +42,24 @@ private val VOLUME_SPLIT_PRESETS = listOf(0, 100, 250, 500)
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    onOpenLogs: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val logSummary by viewModel.logSummary.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Settings") },
+                actions = {
+                    IconButton(onClick = onOpenLogs) {
+                        Icon(
+                            imageVector = Icons.Rounded.BugReport,
+                            contentDescription = "App logs",
+                        )
+                    }
+                },
             )
         },
     ) { innerPadding ->
@@ -172,6 +187,54 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            SectionHeader("Diagnostics")
+            ElevatedCard(
+                onClick = onOpenLogs,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BugReport,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "App Logs",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        val logSubtitle = buildString {
+                            append("${logSummary.totalCount} entries")
+                            if (logSummary.errorCount > 0) {
+                                append(" · ${logSummary.errorCount} error(s)")
+                            }
+                            if (logSummary.warnCount > 0) {
+                                append(" · ${logSummary.warnCount} warn")
+                            }
+                        }
+                        Text(
+                            text = "Inspect, copy, save, or share diagnostic logs ($logSubtitle)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
 

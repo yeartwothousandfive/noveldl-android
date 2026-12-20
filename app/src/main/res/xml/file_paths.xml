@@ -2,4 +2,5 @@
 <paths>
     <files-path name="exported_epubs" path="exports/" />
     <cache-path name="shared_epubs" path="exports/" />
+    <files-path name="app_logs" path="logs/" />
 </paths>

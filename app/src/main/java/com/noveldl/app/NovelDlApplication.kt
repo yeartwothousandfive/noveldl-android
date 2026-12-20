@@ -3,12 +3,18 @@ package com.noveldl.app
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.os.Build
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import coil3.EventListener
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import com.noveldl.app.core.logging.AppLogger
+import com.noveldl.app.core.logging.LogRedactor
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -22,6 +28,9 @@ class NovelDlApplication : Application(), Configuration.Provider, SingletonImage
     @Inject
     lateinit var okHttpClient: OkHttpClient
 
+    @Inject
+    lateinit var appLogger: AppLogger
+
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -32,10 +41,26 @@ class NovelDlApplication : Application(), Configuration.Provider, SingletonImage
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
             }
+            .eventListener(
+                object : EventListener() {
+                    override fun onError(request: ImageRequest, result: ErrorResult) {
+                        val target = LogRedactor.sanitizeUrl(request.data.toString())
+                        val err = result.throwable
+                        val summary = err.message?.takeIf { it.isNotBlank() }
+                            ?: err.javaClass.simpleName
+                        appLogger.w("Covers", "Image load failed ($target): $summary")
+                    }
+                },
+            )
             .build()
 
     override fun onCreate() {
         super.onCreate()
+        appLogger.installCrashHandler()
+        appLogger.i(
+            "App",
+            "Started NovelDL v${BuildConfig.VERSION_NAME} (API ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL})",
+        )
         createDownloadNotificationChannel()
     }
 

@@ -6,6 +6,7 @@ import com.noveldl.app.core.database.dao.PluginRepositoryDao
 import com.noveldl.app.core.database.entity.AvailablePluginEntity
 import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
+import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
@@ -43,6 +44,7 @@ class PluginRepositoryManager @Inject constructor(
     private val keyValueStore: PluginKeyValueStore,
     private val jsRuntime: LnReaderJsRuntime,
     private val json: Json,
+    private val logger: AppLogger,
 ) {
     fun observeRepositories(): Flow<List<PluginRepositoryEntity>> = repositoryDao.observeAll()
 
@@ -94,6 +96,7 @@ class PluginRepositoryManager @Inject constructor(
             )
         }
         availablePluginDao.replaceForRepo(insertedId, entities)
+        logger.i("Plugins", "Added repository '$displayName' (${entities.size} plugins)")
 
         repositoryDao.getById(insertedId)
             ?: PluginRepositoryEntity(
@@ -128,8 +131,10 @@ class PluginRepositoryManager @Inject constructor(
             }
             availablePluginDao.replaceForRepo(repo.id, entities)
             repositoryDao.markSynced(repo.id, entities.size, System.currentTimeMillis())
+            logger.i("Plugins", "Refreshed repository '${repo.name}' (${entities.size} plugins)")
             entities.size
         } catch (e: Exception) {
+            logger.e("Plugins", "Failed to refresh repository '${repo.name}': ${e.message}", e)
             repositoryDao.markError(repo.id, e.message ?: "Failed to sync repository")
             throw e
         }
@@ -192,7 +197,10 @@ class PluginRepositoryManager @Inject constructor(
                 updatedAt = now,
             )
             installedPluginDao.upsert(entity)
+            logger.i("Plugins", "Installed plugin '${entity.name}' (${entity.id} v${entity.version})")
             entity
+        }.onFailure { err ->
+            logger.e("Plugins", "Failed to install plugin '${plugin.pluginId}': ${err.message}", err)
         }
 
     suspend fun updatePlugin(pluginId: String): Result<InstalledPluginEntity> = runCatching {
@@ -245,7 +253,10 @@ class PluginRepositoryManager @Inject constructor(
             updatedAt = now,
         )
         installedPluginDao.upsert(entity)
+        logger.i("Plugins", "Imported local plugin '${entity.name}' (${entity.id} v${entity.version})")
         entity
+    }.onFailure { err ->
+        logger.e("Plugins", "Failed to import local plugin '$fileName': ${err.message}", err)
     }
 
     suspend fun uninstallPlugin(pluginId: String) {
@@ -255,6 +266,7 @@ class PluginRepositoryManager @Inject constructor(
             keyValueStore.clearPlugin(pluginId)
         }
         installedPluginDao.deleteById(pluginId)
+        logger.i("Plugins", "Uninstalled plugin '$pluginId'")
     }
 
     suspend fun readInstalledPluginScript(pluginId: String): Result<String> = runCatching {

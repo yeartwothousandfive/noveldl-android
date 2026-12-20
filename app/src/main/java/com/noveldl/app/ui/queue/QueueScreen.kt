@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -75,6 +76,7 @@ import com.noveldl.app.ui.webview.CloudflareWebViewDialog
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueScreen(
+    onOpenLogs: () -> Unit = {},
     viewModel: QueueViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -114,6 +116,12 @@ fun QueueScreen(
                                 contentDescription = "Clear finished downloads",
                             )
                         }
+                    }
+                    IconButton(onClick = onOpenLogs) {
+                        Icon(
+                            imageVector = Icons.Rounded.BugReport,
+                            contentDescription = "App logs",
+                        )
                     }
                 },
             )

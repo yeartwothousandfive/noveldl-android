@@ -2,6 +2,7 @@ package com.noveldl.app.core.browse
 
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.plugin.model.NovelItem
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
@@ -57,6 +58,7 @@ class PluginBrowseService @Inject constructor(
     private val installedPluginDao: InstalledPluginDao,
     private val repositoryManager: PluginRepositoryManager,
     private val jsRuntime: LnReaderJsRuntime,
+    private val logger: AppLogger,
 ) {
     fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> =
         installedPluginDao.observeAll()
@@ -197,6 +199,12 @@ class PluginBrowseService @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            val runtimeErr = e as? PluginRuntimeException
+            if (runtimeErr?.isCloudflareChallenge == true) {
+                logger.w("Browse", "Cloudflare challenge encountered: ${runtimeErr.message}")
+            } else {
+                logger.e("Browse", "Plugin browse error: ${e.message}", e)
+            }
             Result.failure(e)
         }
 

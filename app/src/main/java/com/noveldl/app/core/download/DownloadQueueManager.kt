@@ -14,6 +14,7 @@ import com.noveldl.app.core.database.entity.DownloadJobStatus
 import com.noveldl.app.core.database.entity.ExportedEpubRecord
 import com.noveldl.app.core.epub.EpubExportManager
 import com.noveldl.app.core.epub.LanguageCodeMapper
+import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -61,6 +62,7 @@ class DownloadQueueManager @Inject constructor(
     private val exportManager: EpubExportManager,
     private val workManager: WorkManager,
     private val json: Json,
+    private val logger: AppLogger,
 ) {
     fun observeJobs(): Flow<List<DownloadJobEntity>> = jobDao.observeAll()
 
@@ -125,7 +127,13 @@ class DownloadQueueManager @Inject constructor(
 
         val workId = scheduleQueueWorker()
         jobDao.updateWorkRequestId(jobId, workId, System.currentTimeMillis())
+        logger.i(
+            "Queue",
+            "Enqueued job #$jobId '${request.novelTitle}' (${request.chapters.size} ch, plugin=${request.pluginId})",
+        )
         jobId
+    }.onFailure { err ->
+        logger.e("Queue", "Failed to enqueue '${request.novelTitle}': ${err.message}", err)
     }
 
     suspend fun pauseJob(jobId: Long) {
@@ -140,6 +148,7 @@ class DownloadQueueManager @Inject constructor(
                 challengeUrl = null,
                 updatedAt = System.currentTimeMillis(),
             )
+            logger.i("Queue", "Paused job #$jobId '${job.novelTitle}'")
         }
     }
 
@@ -170,6 +179,7 @@ class DownloadQueueManager @Inject constructor(
         }
         val workId = scheduleQueueWorker()
         jobDao.updateWorkRequestId(job.id, workId, System.currentTimeMillis())
+        logger.i("Queue", "Resumed job #${job.id} '${job.novelTitle}'")
     }
 
     suspend fun cancelJob(jobId: Long) {
@@ -183,6 +193,7 @@ class DownloadQueueManager @Inject constructor(
                 challengeUrl = null,
                 updatedAt = System.currentTimeMillis(),
             )
+            logger.i("Queue", "Cancelled job #$jobId '${job.novelTitle}'")
         }
     }
 

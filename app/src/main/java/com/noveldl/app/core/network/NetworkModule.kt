@@ -1,6 +1,8 @@
 package com.noveldl.app.core.network
 
 import android.content.Context
+import com.noveldl.app.core.logging.AppLogger
+import com.noveldl.app.core.logging.LogLevel
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -8,6 +10,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
@@ -48,9 +51,39 @@ object NetworkModule {
     fun provideOkHttpClient(
         cookieJar: PersistentCookieJar,
         userAgentProvider: UserAgentProvider,
+        appLogger: AppLogger,
     ): OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
         .addInterceptor(UserAgentInterceptor(userAgentProvider))
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val target = "${request.method} ${request.url.host}${request.url.encodedPath}"
+            val startedAtMs = System.currentTimeMillis()
+            try {
+                val response = chain.proceed(request)
+                val elapsedMs = System.currentTimeMillis() - startedAtMs
+                val level = when {
+                    response.code >= 500 -> LogLevel.ERROR
+                    response.code >= 400 -> LogLevel.WARN
+                    else -> LogLevel.DEBUG
+                }
+                appLogger.log(
+                    level = level,
+                    tag = "HTTP",
+                    message = "$target -> ${response.code} (${elapsedMs}ms)",
+                )
+                response
+            } catch (ioe: IOException) {
+                if (!chain.call().isCanceled()) {
+                    val elapsedMs = System.currentTimeMillis() - startedAtMs
+                    appLogger.e(
+                        "HTTP",
+                        "$target failed after ${elapsedMs}ms (${ioe.javaClass.simpleName}: ${ioe.message})",
+                    )
+                }
+                throw ioe
+            }
+        }
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

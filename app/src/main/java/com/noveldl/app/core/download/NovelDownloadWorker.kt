@@ -19,6 +19,7 @@ import com.noveldl.app.core.epub.EpubExportManager
 import com.noveldl.app.core.epub.EpubImageFetcher
 import com.noveldl.app.core.epub.EpubMetadata
 import com.noveldl.app.core.epub.EpubVolumePlanner
+import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
@@ -54,6 +55,7 @@ class NovelDownloadWorker @AssistedInject constructor(
     private val exportManager: EpubExportManager,
     private val notificationHelper: DownloadNotificationHelper,
     private val json: Json,
+    private val logger: AppLogger,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): WorkResult {
@@ -78,6 +80,10 @@ class NovelDownloadWorker @AssistedInject constructor(
 
     private suspend fun processJob(initialJob: DownloadJobEntity) {
         val jobId = initialJob.id
+        logger.i(
+            "Download",
+            "Starting job #$jobId '${initialJob.novelTitle}' (${initialJob.completedChapters}/${initialJob.totalChapters} cached)",
+        )
         jobDao.updateStatus(
             id = jobId,
             status = DownloadJobStatus.RUNNING.name,
@@ -249,6 +255,10 @@ class NovelDownloadWorker @AssistedInject constructor(
                             val cfUrl = e.url?.takeIf { it.isNotBlank() }
                                 ?: NovelUrlMatcher.resolveHttpUrl(chapter.chapterPath, job.pluginSite)
                                 ?: job.novelUrl
+                            logger.w(
+                                "Download",
+                                "Job #${job.id} paused for Cloudflare at '${chapter.chapterName}' ($cfUrl)",
+                            )
                             jobDao.updateStatus(
                                 id = job.id,
                                 status = DownloadJobStatus.PAUSED.name,
@@ -296,6 +306,10 @@ class NovelDownloadWorker @AssistedInject constructor(
                     consecutiveFailures = 0
                 } else {
                     val reason = lastError?.message ?: "Failed to fetch chapter."
+                    logger.w(
+                        "Download",
+                        "Job #${job.id} chapter '${chapter.chapterName}' failed after $attemptsUsed attempt(s): $reason",
+                    )
                     chapterDao.markFailed(
                         id = chapter.id,
                         attemptCount = chapter.attemptCount + attemptsUsed,
@@ -525,6 +539,11 @@ class NovelDownloadWorker @AssistedInject constructor(
                 warningMessage = warning,
                 completedAt = System.currentTimeMillis(),
             )
+            logger.i(
+                "EPUB",
+                "Completed job #$jobId '${job.novelTitle}': ${exportedRecords.size} volume(s), " +
+                    "${downloadedChapters.size} chapters, $failedCount skipped",
+            )
             // Clean up superseded local export files from an earlier partial build (if any).
             val newPaths = exportedRecords.mapTo(HashSet()) { it.localPath }
             previousExports
@@ -540,6 +559,7 @@ class NovelDownloadWorker @AssistedInject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            logger.e("EPUB", "Job #$jobId packaging failed: ${t.message}", t)
             // Clean up any partial files from this packaging attempt.
             exportedRecords.forEach { exportManager.deleteLocalExport(it) }
             failJob(
@@ -550,6 +570,7 @@ class NovelDownloadWorker @AssistedInject constructor(
     }
 
     private suspend fun failJob(job: DownloadJobEntity, message: String) {
+        logger.e("Download", "Job #${job.id} '${job.novelTitle}' failed: $message")
         jobDao.updateStatus(
             id = job.id,
             status = DownloadJobStatus.FAILED.name,

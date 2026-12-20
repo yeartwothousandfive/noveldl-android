@@ -34,6 +34,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.noveldl.app.core.download.DownloadQueueManager
 import com.noveldl.app.ui.browse.BrowseScreen
+import com.noveldl.app.ui.logs.LogsScreen
 import com.noveldl.app.ui.novel.NovelDetailScreen
 import com.noveldl.app.ui.plugins.PluginsScreen
 import com.noveldl.app.ui.queue.QueueScreen
@@ -59,6 +60,7 @@ enum class TopLevelDestination(
 private object DetailRoutes {
     const val SOURCE_CATALOG = "source/{pluginId}"
     const val NOVEL_DETAIL = "novel/{pluginId}?path={path}&name={name}&cover={cover}"
+    const val LOGS = "logs"
 
     fun sourceCatalog(pluginId: String): String =
         "source/${Uri.encode(pluginId)}"
@@ -233,13 +235,22 @@ fun NovelDlApp(
             }
 
             composable(TopLevelDestination.QUEUE.route) {
-                QueueScreen()
+                QueueScreen(
+                    onOpenLogs = { navController.navigate(DetailRoutes.LOGS) },
+                )
             }
             composable(TopLevelDestination.PLUGINS.route) {
                 PluginsScreen()
             }
             composable(TopLevelDestination.SETTINGS.route) {
-                SettingsScreen()
+                SettingsScreen(
+                    onOpenLogs = { navController.navigate(DetailRoutes.LOGS) },
+                )
+            }
+            composable(DetailRoutes.LOGS) {
+                LogsScreen(
+                    onBack = { navController.popBackStack() },
+                )
             }
         }
     }
