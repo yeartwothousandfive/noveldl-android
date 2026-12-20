@@ -1,0 +1,313 @@
+package com.noveldl.app.core.plugin.repository
+
+import com.noveldl.app.core.database.dao.AvailablePluginDao
+import com.noveldl.app.core.database.dao.InstalledPluginDao
+import com.noveldl.app.core.database.dao.PluginRepositoryDao
+import com.noveldl.app.core.database.entity.AvailablePluginEntity
+import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.database.entity.PluginRepositoryEntity
+import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
+import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
+import com.noveldl.app.core.plugin.storage.PluginScriptStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class RepoRefreshSummary(
+    val totalRepos: Int,
+    val succeededRepos: Int,
+    val failedRepos: Int,
+    val totalPlugins: Int,
+)
+
+/**
+ * Coordinates import-only LNReader plugin repositories (`plugins.min.json`),
+ * local `.js` plugin imports, script downloads, verification via [LnReaderJsRuntime],
+ * and Room persistence. Zero scrapers are bundled.
+ */
+@Singleton
+class PluginRepositoryManager @Inject constructor(
+    private val repositoryDao: PluginRepositoryDao,
+    private val availablePluginDao: AvailablePluginDao,
+    private val installedPluginDao: InstalledPluginDao,
+    private val okHttpClient: OkHttpClient,
+    private val scriptStorage: PluginScriptStorage,
+    private val keyValueStore: PluginKeyValueStore,
+    private val jsRuntime: LnReaderJsRuntime,
+    private val json: Json,
+) {
+    fun observeRepositories(): Flow<List<PluginRepositoryEntity>> = repositoryDao.observeAll()
+
+    fun observeAvailablePlugins(): Flow<List<AvailablePluginEntity>> =
+        availablePluginDao.observeAllFromEnabledRepos()
+
+    fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> = installedPluginDao.observeAll()
+
+    suspend fun addRepository(
+        rawUrl: String,
+        customName: String? = null,
+    ): Result<PluginRepositoryEntity> = runCatching {
+        val normalizedUrl = PluginManifestParser.normalizeRepositoryUrl(rawUrl)
+        if (repositoryDao.getByUrl(normalizedUrl) != null) {
+            throw IllegalStateException("This repository URL is already added.")
+        }
+
+        val manifestBody = downloadText(normalizedUrl, MAX_MANIFEST_BYTES)
+        val manifestItems = PluginManifestParser.parseManifest(manifestBody, json)
+        require(manifestItems.isNotEmpty()) {
+            "Manifest contained no valid plugins."
+        }
+
+        val now = System.currentTimeMillis()
+        val displayName = PluginManifestParser.deriveRepositoryName(normalizedUrl, customName)
+        val insertedId = repositoryDao.insert(
+            PluginRepositoryEntity(
+                url = normalizedUrl,
+                name = displayName,
+                enabled = true,
+                pluginCount = manifestItems.size,
+                lastSyncedAt = now,
+                lastError = null,
+            ),
+        )
+
+        val entities = manifestItems.map { item ->
+            AvailablePluginEntity(
+                repoId = insertedId,
+                pluginId = item.id,
+                name = item.name,
+                site = item.site,
+                lang = item.lang,
+                version = item.version,
+                url = item.url,
+                iconUrl = item.iconUrl,
+                customJs = item.customJs,
+                customCss = item.customCss,
+            )
+        }
+        availablePluginDao.replaceForRepo(insertedId, entities)
+
+        repositoryDao.getById(insertedId)
+            ?: PluginRepositoryEntity(
+                id = insertedId,
+                url = normalizedUrl,
+                name = displayName,
+                enabled = true,
+                pluginCount = entities.size,
+                lastSyncedAt = now,
+            )
+    }
+
+    suspend fun refreshRepository(repoId: Long): Result<Int> = runCatching {
+        val repo = repositoryDao.getById(repoId)
+            ?: throw IllegalArgumentException("Repository not found.")
+        try {
+            val manifestBody = downloadText(repo.url, MAX_MANIFEST_BYTES)
+            val manifestItems = PluginManifestParser.parseManifest(manifestBody, json)
+            val entities = manifestItems.map { item ->
+                AvailablePluginEntity(
+                    repoId = repo.id,
+                    pluginId = item.id,
+                    name = item.name,
+                    site = item.site,
+                    lang = item.lang,
+                    version = item.version,
+                    url = item.url,
+                    iconUrl = item.iconUrl,
+                    customJs = item.customJs,
+                    customCss = item.customCss,
+                )
+            }
+            availablePluginDao.replaceForRepo(repo.id, entities)
+            repositoryDao.markSynced(repo.id, entities.size, System.currentTimeMillis())
+            entities.size
+        } catch (e: Exception) {
+            repositoryDao.markError(repo.id, e.message ?: "Failed to sync repository")
+            throw e
+        }
+    }
+
+    suspend fun refreshAllRepositories(): RepoRefreshSummary {
+        val repos = repositoryDao.getAllEnabled()
+        var succeeded = 0
+        var failed = 0
+        var totalPlugins = 0
+        for (repo in repos) {
+            val result = refreshRepository(repo.id)
+            result.onSuccess { count ->
+                succeeded++
+                totalPlugins += count
+            }.onFailure {
+                failed++
+            }
+        }
+        return RepoRefreshSummary(
+            totalRepos = repos.size,
+            succeededRepos = succeeded,
+            failedRepos = failed,
+            totalPlugins = totalPlugins,
+        )
+    }
+
+    suspend fun setRepositoryEnabled(repoId: Long, enabled: Boolean) {
+        repositoryDao.setEnabled(repoId, enabled)
+    }
+
+    suspend fun removeRepository(repoId: Long) {
+        installedPluginDao.clearSourceRepo(repoId)
+        repositoryDao.deleteById(repoId)
+    }
+
+    suspend fun installPlugin(plugin: AvailablePluginEntity): Result<InstalledPluginEntity> =
+        runCatching {
+            val scriptCode = downloadText(plugin.url, PluginScriptStorage.MAX_SCRIPT_BYTES)
+            val metadata = jsRuntime.inspectPlugin(plugin.pluginId, scriptCode)
+
+            val savedFile = withContext(Dispatchers.IO) {
+                scriptStorage.saveScript(plugin.pluginId, scriptCode)
+            }
+
+            val existing = installedPluginDao.getById(plugin.pluginId)
+            val now = System.currentTimeMillis()
+            val entity = InstalledPluginEntity(
+                id = plugin.pluginId,
+                name = plugin.name.ifBlank { metadata.name.ifBlank { plugin.pluginId } },
+                site = plugin.site.ifBlank { metadata.site },
+                lang = plugin.lang.ifBlank { "Unknown" },
+                version = plugin.version.ifBlank { metadata.version },
+                iconUrl = plugin.iconUrl,
+                scriptPath = savedFile.absolutePath,
+                sourceRepoId = plugin.repoId,
+                sourceUrl = plugin.url,
+                isLocalImport = false,
+                installedAt = existing?.installedAt ?: now,
+                updatedAt = now,
+            )
+            installedPluginDao.upsert(entity)
+            entity
+        }
+
+    suspend fun updatePlugin(pluginId: String): Result<InstalledPluginEntity> = runCatching {
+        val candidates = availablePluginDao.getEnabledByPluginId(pluginId)
+        val best = candidates.maxWithOrNull { a, b ->
+            PluginVersionComparator.compare(a.version, b.version)
+        } ?: throw IllegalStateException("No enabled repository provides '$pluginId'.")
+
+        installPlugin(best).getOrThrow()
+    }
+
+    suspend fun importLocalPlugin(
+        fileName: String,
+        rawScript: String,
+    ): Result<InstalledPluginEntity> = runCatching {
+        require(rawScript.isNotBlank()) { "Selected JavaScript file is empty." }
+        require(rawScript.toByteArray(Charsets.UTF_8).size <= PluginScriptStorage.MAX_SCRIPT_BYTES) {
+            "Selected script exceeds 5 MB limit."
+        }
+
+        val fallbackId = fileName
+            .substringAfterLast('/')
+            .substringBeforeLast('.', missingDelimiterValue = fileName)
+            .trim()
+            .ifEmpty { "local-plugin-${System.currentTimeMillis()}" }
+
+        val metadata = jsRuntime.inspectPlugin(fallbackId, rawScript)
+        val pluginId = metadata.id.trim().ifEmpty { fallbackId }
+        val pluginName = metadata.name.trim().ifEmpty { pluginId }
+        val pluginSite = metadata.site.trim()
+
+        val savedFile = withContext(Dispatchers.IO) {
+            scriptStorage.saveScript(pluginId, rawScript)
+        }
+
+        val existing = installedPluginDao.getById(pluginId)
+        val now = System.currentTimeMillis()
+        val entity = InstalledPluginEntity(
+            id = pluginId,
+            name = pluginName,
+            site = pluginSite,
+            lang = existing?.lang ?: "Local",
+            version = metadata.version.ifBlank { "0.0.0" },
+            iconUrl = existing?.iconUrl.orEmpty(),
+            scriptPath = savedFile.absolutePath,
+            sourceRepoId = null,
+            sourceUrl = null,
+            isLocalImport = true,
+            installedAt = existing?.installedAt ?: now,
+            updatedAt = now,
+        )
+        installedPluginDao.upsert(entity)
+        entity
+    }
+
+    suspend fun uninstallPlugin(pluginId: String) {
+        val existing = installedPluginDao.getById(pluginId)
+        withContext(Dispatchers.IO) {
+            scriptStorage.deleteScript(pluginId, existing?.scriptPath)
+            keyValueStore.clearPlugin(pluginId)
+        }
+        installedPluginDao.deleteById(pluginId)
+    }
+
+    suspend fun readInstalledPluginScript(pluginId: String): Result<String> = runCatching {
+        val installed = installedPluginDao.getById(pluginId)
+            ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
+        withContext(Dispatchers.IO) {
+            scriptStorage.readScript(installed.scriptPath)
+        }
+    }
+
+    private suspend fun downloadText(url: String, maxBytes: Int): String =
+        withContext(Dispatchers.IO) {
+            val parsed = url.toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("Invalid URL: $url")
+            require(parsed.scheme == "http" || parsed.scheme == "https") {
+                "Only HTTP/HTTPS URLs are supported."
+            }
+
+            val request = Request.Builder()
+                .url(parsed)
+                .get()
+                .build()
+
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("HTTP ${response.code} ${response.message} while fetching ${parsed.host}")
+                }
+                val body = response.body ?: throw IOException("Empty response body from ${parsed.host}")
+                val declaredLength = body.contentLength()
+                if (declaredLength > maxBytes) {
+                    throw IOException("Response exceeds maximum allowed size (${maxBytes / (1024 * 1024)} MB).")
+                }
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                body.byteStream().use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IOException(
+                                "Response exceeds maximum allowed size (${maxBytes / (1024 * 1024)} MB).",
+                            )
+                        }
+                        out.write(buffer, 0, read)
+                    }
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+        }
+
+    companion object {
+        private const val MAX_MANIFEST_BYTES = 10 * 1024 * 1024 // 10 MB
+    }
+}

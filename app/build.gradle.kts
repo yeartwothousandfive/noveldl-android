@@ -121,6 +121,22 @@ android {
         checkReleaseBuilds = false
         disable += setOf("GradleDependency", "NewerVersionAvailable")
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+// Use quickjs-kt's JVM host native artifact for local JVM unit tests while
+// keeping quickjs-kt-android for Android builds and instrumentation tests.
+configurations.matching { it.name.contains("UnitTest", ignoreCase = true) }.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        val quickJsVersion = libs.versions.quickjs.get()
+        substitute(module("io.github.dokar3:quickjs-kt"))
+            .using(module("io.github.dokar3:quickjs-kt-jvm:$quickJsVersion"))
+        substitute(module("io.github.dokar3:quickjs-kt-android"))
+            .using(module("io.github.dokar3:quickjs-kt-jvm:$quickJsVersion"))
+    }
 }
 
 ksp {

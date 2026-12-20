@@ -1,0 +1,192 @@
+package com.noveldl.app.core.plugin.runtime
+
+import com.noveldl.app.core.network.UserAgentProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.nio.charset.Charset
+
+@Serializable
+internal data class NativeFormField(
+    val name: String,
+    val value: String,
+)
+
+@Serializable
+internal data class NativeFetchRequest(
+    val url: String,
+    val method: String = "GET",
+    val headers: Map<String, String> = emptyMap(),
+    val body: String? = null,
+    val formFields: List<NativeFormField>? = null,
+    val encoding: String? = null,
+)
+
+@Serializable
+internal data class NativeFetchResponse(
+    val ok: Boolean,
+    val status: Int,
+    val statusText: String,
+    val url: String,
+    val headers: Map<String, String> = emptyMap(),
+    val bodyText: String = "",
+    val error: String? = null,
+)
+
+/**
+ * Bridges LNReader plugin `@libs/fetch` (`fetchApi`, `fetchText`) and global `fetch`
+ * requests to [OkHttpClient] with scheme validation, charset decoding, and default headers.
+ */
+internal class JsRuntimeFetchBridge(
+    private val okHttpClient: OkHttpClient,
+    private val userAgentProvider: UserAgentProvider,
+    private val json: Json,
+) {
+    suspend fun execute(requestJson: String): String = withContext(Dispatchers.IO) {
+        val req = try {
+            json.decodeFromString<NativeFetchRequest>(requestJson)
+        } catch (e: Exception) {
+            return@withContext json.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Invalid Request",
+                    url = "",
+                    error = "Failed to decode fetch request: ${e.message}",
+                ),
+            )
+        }
+
+        val httpUrl = req.url.trim().toHttpUrlOrNull()
+        if (httpUrl == null || (httpUrl.scheme != "http" && httpUrl.scheme != "https")) {
+            return@withContext json.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Blocked URL",
+                    url = req.url,
+                    error = "Only http:// and https:// URLs are permitted.",
+                ),
+            )
+        }
+
+        val method = req.method.trim().uppercase().ifEmpty { "GET" }
+        val requestBuilder = Request.Builder().url(httpUrl)
+
+        val mergedHeaders = linkedMapOf(
+            "Accept" to "*/*",
+            "Accept-Language" to "en-US,en;q=0.9",
+            "Cache-Control" to "max-age=0",
+            "User-Agent" to userAgentProvider.currentUserAgent(),
+        )
+        // Apply plugin headers case-insensitively so plugin overrides win cleanly.
+        for ((key, value) in req.headers) {
+            val existingKey = mergedHeaders.keys.firstOrNull { it.equals(key, ignoreCase = true) }
+            if (existingKey != null) {
+                mergedHeaders.remove(existingKey)
+            }
+            mergedHeaders[key] = value
+        }
+
+        var contentTypeHeader: String? = null
+        for ((key, value) in mergedHeaders) {
+            if (key.equals("Content-Type", ignoreCase = true)) {
+                contentTypeHeader = value
+            }
+            // OkHttp automatically manages transparent gzip compression when Accept-Encoding is unset.
+            if (!key.equals("Accept-Encoding", ignoreCase = true)) {
+                requestBuilder.header(key, value)
+            }
+        }
+
+        val requestBody: RequestBody? = when {
+            req.formFields != null -> {
+                MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .apply {
+                        for (field in req.formFields) {
+                            addFormDataPart(field.name, field.value)
+                        }
+                    }
+                    .build()
+            }
+            req.body != null -> {
+                val mediaType = contentTypeHeader?.toMediaTypeOrNull()
+                req.body.toRequestBody(mediaType)
+            }
+            method in METHODS_WITH_BODY -> {
+                "".toRequestBody(contentTypeHeader?.toMediaTypeOrNull())
+            }
+            else -> null
+        }
+
+        try {
+            requestBuilder.method(method, requestBody)
+        } catch (e: IllegalArgumentException) {
+            return@withContext json.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Invalid Method",
+                    url = httpUrl.toString(),
+                    error = e.message ?: "Invalid HTTP method $method",
+                ),
+            )
+        }
+
+        try {
+            okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                val rawBytes = response.body?.bytes() ?: ByteArray(0)
+                val charset = resolveCharset(req.encoding, response.body?.contentType()?.charset())
+                val bodyText = String(rawBytes, charset)
+                val responseHeaders = LinkedHashMap<String, String>()
+                for (name in response.headers.names()) {
+                    responseHeaders[name.lowercase()] = response.headers.values(name).joinToString(", ")
+                }
+                json.encodeToString(
+                    NativeFetchResponse(
+                        ok = response.isSuccessful,
+                        status = response.code,
+                        statusText = response.message,
+                        url = response.request.url.toString(),
+                        headers = responseHeaders,
+                        bodyText = bodyText,
+                    ),
+                )
+            }
+        } catch (e: IOException) {
+            json.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Network Error",
+                    url = httpUrl.toString(),
+                    error = e.message ?: "Network request failed",
+                ),
+            )
+        }
+    }
+
+    private fun resolveCharset(requestedEncoding: String?, responseCharset: Charset?): Charset {
+        if (!requestedEncoding.isNullOrBlank()) {
+            val normalized = requestedEncoding.trim()
+            runCatching { Charset.forName(normalized) }.getOrNull()?.let { return it }
+        }
+        return responseCharset ?: Charsets.UTF_8
+    }
+
+    companion object {
+        private val METHODS_WITH_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")
+    }
+}

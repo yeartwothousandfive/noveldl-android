@@ -1,0 +1,328 @@
+package com.noveldl.app.core.plugin.runtime
+
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.QuickJsException
+import com.dokar.quickjs.binding.asyncFunction
+import com.dokar.quickjs.binding.function
+import com.noveldl.app.core.network.UserAgentProvider
+import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PluginMetadata
+import com.noveldl.app.core.plugin.model.PluginRuntimeException
+import com.noveldl.app.core.plugin.model.PopularNovelsOptions
+import com.noveldl.app.core.plugin.model.SourceNovel
+import com.noveldl.app.core.plugin.model.SourcePage
+import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import okhttp3.OkHttpClient
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Serializable
+private data class NativeStorageRequest(
+    val op: String,
+    val namespace: String = "storage",
+    val key: String = "",
+    val valueJson: String = "",
+    val expiresAtMs: Long? = null,
+)
+
+@Serializable
+private data class JsEnvelope(
+    val __ok: Boolean = false,
+    val __error: Boolean = false,
+    val data: JsonElement? = null,
+    val message: String? = null,
+    val code: String? = null,
+    val status: Int? = null,
+    val url: String? = null,
+)
+
+/**
+ * Sandboxed LNReader JavaScript plugin execution runtime built on `quickjs-kt`
+ * with Jsoup-backed `cheerio`/`htmlparser2` DOM shims and OkHttp-backed `@libs/fetch`.
+ */
+@Singleton
+class LnReaderJsRuntime(
+    private val okHttpClient: OkHttpClient,
+    private val userAgentProvider: UserAgentProvider,
+    private val keyValueStore: PluginKeyValueStore,
+    private val json: Json,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    @Inject
+    constructor(
+        okHttpClient: OkHttpClient,
+        userAgentProvider: UserAgentProvider,
+        keyValueStore: PluginKeyValueStore,
+        json: Json,
+    ) : this(
+        okHttpClient = okHttpClient,
+        userAgentProvider = userAgentProvider,
+        keyValueStore = keyValueStore,
+        json = json,
+        dispatcher = Dispatchers.IO,
+    )
+
+    /**
+     * Opens a reusable sandboxed QuickJS session with [scriptCode] already loaded.
+     * Callers should close the session via `use { ... }` when done (ideal for batch chapter fetches).
+     */
+    suspend fun openSession(
+        pluginId: String,
+        scriptCode: String,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+    ): PluginSession = withContext(dispatcher) {
+        withTimeout(timeoutMs) {
+            val quickJs = QuickJs.create(jobDispatcher = dispatcher)
+            quickJs.memoryLimit = MEMORY_LIMIT_BYTES
+            quickJs.maxStackSize = MAX_STACK_SIZE_BYTES
+
+            val domBridge = JsoupDomBridge(json)
+            val fetchBridge = JsRuntimeFetchBridge(okHttpClient, userAgentProvider, json)
+
+            try {
+                quickJs.function<String, String>("__native_dom") { reqJson ->
+                    domBridge.handle(reqJson)
+                }
+                quickJs.function<String, String>("__native_unescape") { raw ->
+                    domBridge.unescapeEntities(raw)
+                }
+                quickJs.function<String, String>("__native_storage") { reqJson ->
+                    handleStorageOp(pluginId, reqJson)
+                }
+                quickJs.asyncFunction<String, String>("__native_fetch") { reqJson ->
+                    fetchBridge.execute(reqJson)
+                }
+
+                quickJs.evaluate<Any?>(LnReaderJsBootstrap.SCRIPT, filename = "noveldl-bootstrap.js")
+
+                val escapedScript = json.encodeToString(scriptCode)
+                val metadataJson = quickJs.evaluate<String>(
+                    "__loadPlugin($escapedScript)",
+                    filename = "$pluginId.js",
+                )
+                val metadata = json.decodeFromString<PluginMetadata>(metadataJson)
+                PluginSession(
+                    metadata = metadata,
+                    quickJs = quickJs,
+                    domBridge = domBridge,
+                    json = json,
+                    dispatcher = dispatcher,
+                )
+            } catch (e: Throwable) {
+                domBridge.clear()
+                runCatching { quickJs.close() }
+                if (e is PluginRuntimeException) throw e
+                throw PluginRuntimeException(
+                    message = "Failed to initialize plugin '$pluginId': ${e.message}",
+                    cause = e,
+                )
+            }
+        }
+    }
+
+    suspend fun inspectPlugin(
+        pluginId: String,
+        scriptCode: String,
+    ): PluginMetadata = openSession(pluginId, scriptCode, timeoutMs = INSPECT_TIMEOUT_MS).use {
+        it.metadata
+    }
+
+    suspend fun popularNovels(
+        pluginId: String,
+        scriptCode: String,
+        pageNo: Int = 1,
+        options: PopularNovelsOptions = PopularNovelsOptions(),
+    ): List<NovelItem> = openSession(pluginId, scriptCode).use { session ->
+        session.popularNovels(pageNo, options)
+    }
+
+    suspend fun searchNovels(
+        pluginId: String,
+        scriptCode: String,
+        searchTerm: String,
+        pageNo: Int = 1,
+    ): List<NovelItem> = openSession(pluginId, scriptCode).use { session ->
+        session.searchNovels(searchTerm, pageNo)
+    }
+
+    suspend fun parseNovel(
+        pluginId: String,
+        scriptCode: String,
+        novelPath: String,
+    ): SourceNovel = openSession(pluginId, scriptCode).use { session ->
+        session.parseNovel(novelPath)
+    }
+
+    suspend fun parsePage(
+        pluginId: String,
+        scriptCode: String,
+        novelPath: String,
+        page: String,
+    ): SourcePage = openSession(pluginId, scriptCode).use { session ->
+        session.parsePage(novelPath, page)
+    }
+
+    suspend fun parseChapter(
+        pluginId: String,
+        scriptCode: String,
+        chapterPath: String,
+    ): String = openSession(pluginId, scriptCode).use { session ->
+        session.parseChapter(chapterPath)
+    }
+
+    suspend fun resolveUrl(
+        pluginId: String,
+        scriptCode: String,
+        path: String,
+        isNovel: Boolean = true,
+    ): String = openSession(pluginId, scriptCode, timeoutMs = INSPECT_TIMEOUT_MS).use { session ->
+        session.resolveUrl(path, isNovel)
+    }
+
+    private fun handleStorageOp(pluginId: String, requestJson: String): String {
+        val req = json.decodeFromString<NativeStorageRequest>(requestJson)
+        return when (req.op) {
+            "get" -> keyValueStore.get(pluginId, req.namespace, req.key).orEmpty()
+            "set" -> {
+                keyValueStore.set(pluginId, req.namespace, req.key, req.valueJson, req.expiresAtMs)
+                ""
+            }
+            "delete" -> {
+                keyValueStore.delete(pluginId, req.namespace, req.key)
+                ""
+            }
+            "clear" -> {
+                keyValueStore.clearNamespace(pluginId, req.namespace)
+                ""
+            }
+            "keys" -> json.encodeToString(keyValueStore.getAllKeys(pluginId, req.namespace))
+            else -> ""
+        }
+    }
+
+    companion object {
+        const val MEMORY_LIMIT_BYTES = 64L * 1024L * 1024L // 64 MB
+        const val MAX_STACK_SIZE_BYTES = 1024L * 1024L // 1 MB
+        const val DEFAULT_TIMEOUT_MS = 45_000L
+        const val INSPECT_TIMEOUT_MS = 10_000L
+    }
+}
+
+class PluginSession internal constructor(
+    val metadata: PluginMetadata,
+    private val quickJs: QuickJs,
+    private val domBridge: JsoupDomBridge,
+    private val json: Json,
+    private val dispatcher: CoroutineDispatcher,
+) : AutoCloseable {
+    private val mutex = Mutex()
+
+    suspend fun popularNovels(
+        pageNo: Int = 1,
+        options: PopularNovelsOptions = PopularNovelsOptions(),
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): List<NovelItem> = invokeEnvelope(
+        expression = "await __invokePopular($pageNo, ${options.showLatestNovels}, ${encodeNullable(options.filtersJson)})",
+        timeoutMs = timeoutMs,
+    )
+
+    suspend fun searchNovels(
+        searchTerm: String,
+        pageNo: Int = 1,
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): List<NovelItem> = invokeEnvelope(
+        expression = "await __invokeSearch(${json.encodeToString(searchTerm)}, $pageNo)",
+        timeoutMs = timeoutMs,
+    )
+
+    suspend fun parseNovel(
+        novelPath: String,
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): SourceNovel = invokeEnvelope(
+        expression = "await __invokeParseNovel(${json.encodeToString(novelPath)})",
+        timeoutMs = timeoutMs,
+    )
+
+    suspend fun parsePage(
+        novelPath: String,
+        page: String,
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): SourcePage = invokeEnvelope(
+        expression = "await __invokeParsePage(${json.encodeToString(novelPath)}, ${json.encodeToString(page)})",
+        timeoutMs = timeoutMs,
+    )
+
+    suspend fun parseChapter(
+        chapterPath: String,
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): String = invokeEnvelope(
+        expression = "await __invokeParseChapter(${json.encodeToString(chapterPath)})",
+        timeoutMs = timeoutMs,
+    )
+
+    suspend fun resolveUrl(
+        path: String,
+        isNovel: Boolean = true,
+        timeoutMs: Long = LnReaderJsRuntime.INSPECT_TIMEOUT_MS,
+    ): String = invokeEnvelope(
+        expression = "__invokeResolveUrl(${json.encodeToString(path)}, $isNovel)",
+        timeoutMs = timeoutMs,
+    )
+
+    private suspend inline fun <reified T> invokeEnvelope(
+        expression: String,
+        timeoutMs: Long,
+    ): T = mutex.withLock {
+        withContext(dispatcher) {
+            withTimeout(timeoutMs) {
+                try {
+                    val raw = quickJs.evaluate<String>(expression, filename = "${metadata.id}-call.js")
+                    val envelope = json.decodeFromString<JsEnvelope>(raw)
+                    if (envelope.__error || !envelope.__ok) {
+                        throw PluginRuntimeException(
+                            message = envelope.message ?: "Plugin execution failed",
+                            code = envelope.code,
+                            httpStatus = envelope.status,
+                            url = envelope.url,
+                        )
+                    }
+                    val data = envelope.data
+                        ?: throw PluginRuntimeException("Plugin returned empty payload.")
+                    json.decodeFromJsonElement<T>(data)
+                } catch (e: PluginRuntimeException) {
+                    throw e
+                } catch (e: QuickJsException) {
+                    throw PluginRuntimeException(
+                        message = e.message ?: "JavaScript execution error",
+                        cause = e,
+                    )
+                } finally {
+                    // Release DOM documents parsed during this call to keep heap usage bounded.
+                    domBridge.clear()
+                }
+            }
+        }
+    }
+
+    private fun encodeNullable(value: String?): String =
+        if (value == null) "null" else json.encodeToString(value)
+
+    override fun close() {
+        domBridge.clear()
+        if (!quickJs.isClosed) {
+            quickJs.close()
+        }
+    }
+}
