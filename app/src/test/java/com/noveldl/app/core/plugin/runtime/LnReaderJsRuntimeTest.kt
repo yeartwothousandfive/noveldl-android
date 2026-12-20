@@ -578,7 +578,11 @@ class LnReaderJsRuntimeTest {
         }
 
         assertTrue("Expected PluginRuntimeException", thrown != null)
-        assertEquals("simulated boom", thrown!!.message)
+        assertTrue(
+            "Expected concise single-line message, got: ${thrown!!.message}",
+            thrown.message!!.contains("simulated boom") && !thrown.message!!.contains("\n"),
+        )
         assertTrue("Expected non-blank JS stack trace", !thrown.jsStack.isNullOrBlank())
+        assertTrue("Expected JS frame in stack trace", thrown.jsStack!!.contains("popularNovels"))
     }
 }

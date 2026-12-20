@@ -346,8 +346,10 @@ class PluginSession internal constructor(
                             cause = e,
                         )
                     }
+                    val (summaryMessage, extractedJsStack) = splitQuickJsMessage(e.message)
                     throw PluginRuntimeException(
-                        message = e.message ?: "JavaScript execution error",
+                        message = summaryMessage,
+                        jsStack = extractedJsStack,
                         cause = e,
                     )
                 } finally {
@@ -361,6 +363,15 @@ class PluginSession internal constructor(
 
     private fun encodeNullable(value: String?): String =
         if (value == null) "null" else json.encodeToString(value)
+
+    private fun splitQuickJsMessage(raw: String?): Pair<String, String?> {
+        val normalized = raw?.trim().orEmpty()
+        if (normalized.isEmpty()) return "JavaScript execution error" to null
+        val lines = normalized.lines()
+        val summary = lines.first().trim().ifEmpty { "JavaScript execution error" }
+        val stack = lines.drop(1).joinToString("\n").trim().ifEmpty { null }
+        return summary to stack
+    }
 
     override fun close() {
         domBridge.clear()
