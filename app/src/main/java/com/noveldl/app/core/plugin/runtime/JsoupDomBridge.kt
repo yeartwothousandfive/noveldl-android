@@ -39,7 +39,7 @@ internal data class DomBridgeResponse(
     val bool: Boolean? = null,
     val intVal: Int? = null,
     val attrs: Map<String, String>? = null,
-    val found: Boolean = true,
+    val found: Boolean = false,
 )
 
 /**
@@ -49,15 +49,16 @@ internal data class DomBridgeResponse(
  * One instance lives per [PluginSession] and is cleared when the session closes.
  */
 internal class JsoupDomBridge(
-    private val json: Json,
+    json: Json,
 ) {
+    private val bridgeJson = Json(json) { encodeDefaults = true }
     private var nextId = 1
     private val documents = HashMap<Int, Document>()
     private val elementsById = HashMap<Int, Element>()
     private val idByElement = IdentityHashMap<Element, Int>()
 
     fun handle(requestJson: String): String {
-        val req = json.decodeFromString<DomBridgeRequest>(requestJson)
+        val req = bridgeJson.decodeFromString<DomBridgeRequest>(requestJson)
         val response = when (req.op) {
             "parse" -> handleParse(req.html.orEmpty(), req.xmlMode)
             "parseFragment" -> handleParseFragment(req.docId, req.html.orEmpty())
@@ -101,7 +102,7 @@ internal class JsoupDomBridge(
             "root" -> handleRoot(req.docId)
             else -> throw IllegalArgumentException("Unknown DOM operation: ${req.op}")
         }
-        return json.encodeToString(response)
+        return bridgeJson.encodeToString(response)
     }
 
     fun unescapeEntities(raw: String): String =

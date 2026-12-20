@@ -51,13 +51,15 @@ internal data class NativeFetchResponse(
 internal class JsRuntimeFetchBridge(
     private val okHttpClient: OkHttpClient,
     private val userAgentProvider: UserAgentProvider,
-    private val json: Json,
+    json: Json,
 ) {
+    private val bridgeJson = Json(json) { encodeDefaults = true }
+
     suspend fun execute(requestJson: String): String = withContext(Dispatchers.IO) {
         val req = try {
-            json.decodeFromString<NativeFetchRequest>(requestJson)
+            bridgeJson.decodeFromString<NativeFetchRequest>(requestJson)
         } catch (e: Exception) {
-            return@withContext json.encodeToString(
+            return@withContext bridgeJson.encodeToString(
                 NativeFetchResponse(
                     ok = false,
                     status = 0,
@@ -70,7 +72,7 @@ internal class JsRuntimeFetchBridge(
 
         val httpUrl = req.url.trim().toHttpUrlOrNull()
         if (httpUrl == null || (httpUrl.scheme != "http" && httpUrl.scheme != "https")) {
-            return@withContext json.encodeToString(
+            return@withContext bridgeJson.encodeToString(
                 NativeFetchResponse(
                     ok = false,
                     status = 0,
@@ -134,7 +136,7 @@ internal class JsRuntimeFetchBridge(
         try {
             requestBuilder.method(method, requestBody)
         } catch (e: IllegalArgumentException) {
-            return@withContext json.encodeToString(
+            return@withContext bridgeJson.encodeToString(
                 NativeFetchResponse(
                     ok = false,
                     status = 0,
@@ -154,7 +156,7 @@ internal class JsRuntimeFetchBridge(
                 for (name in response.headers.names()) {
                     responseHeaders[name.lowercase()] = response.headers.values(name).joinToString(", ")
                 }
-                json.encodeToString(
+                bridgeJson.encodeToString(
                     NativeFetchResponse(
                         ok = response.isSuccessful,
                         status = response.code,
@@ -166,7 +168,7 @@ internal class JsRuntimeFetchBridge(
                 )
             }
         } catch (e: IOException) {
-            json.encodeToString(
+            bridgeJson.encodeToString(
                 NativeFetchResponse(
                     ok = false,
                     status = 0,

@@ -34,15 +34,15 @@ data class PluginMetadata(
 
 @Serializable
 data class NovelItem(
-    val name: String,
-    val path: String,
+    val name: String = "",
+    val path: String = "",
     val cover: String? = null,
 )
 
 @Serializable
 data class ChapterItem(
-    val name: String,
-    val path: String,
+    val name: String = "",
+    val path: String = "",
     val releaseTime: String? = null,
     val chapterNumber: Double? = null,
     val page: String? = null,
