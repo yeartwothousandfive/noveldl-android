@@ -1,5 +1,10 @@
 package com.noveldl.app.ui.novel
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,8 +51,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,11 +69,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noveldl.app.ui.components.CloudflareErrorCard
@@ -77,9 +86,11 @@ import com.noveldl.app.ui.webview.CloudflareWebViewDialog
 @Composable
 fun NovelDetailScreen(
     onBack: () -> Unit,
+    onNavigateToQueue: () -> Unit = {},
     viewModel: NovelDetailViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -87,10 +98,24 @@ fun NovelDetailScreen(
     var showExpressionDialog by rememberSaveable { mutableStateOf(false) }
     var showDownloadSheet by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(state.snackbarMessage) {
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        viewModel.confirmDownloadSelection()
+    }
+
+    LaunchedEffect(state.snackbarMessage, state.snackbarShowQueueAction) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        val actionLabel = if (state.snackbarShowQueueAction) "View Queue" else null
+        val result = snackbarHostState.showSnackbar(
+            message = msg,
+            actionLabel = actionLabel,
+            duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short,
+        )
         viewModel.clearSnackbar()
+        if (result == SnackbarResult.ActionPerformed) {
+            onNavigateToQueue()
+        }
     }
 
     Scaffold(
@@ -412,7 +437,17 @@ fun NovelDetailScreen(
                 onDismiss = { showDownloadSheet = false },
                 onConfirm = {
                     showDownloadSheet = false
-                    viewModel.confirmDownloadSelection()
+                    val needsNotificationPermission =
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) != PackageManager.PERMISSION_GRANTED
+                    if (needsNotificationPermission) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        viewModel.confirmDownloadSelection()
+                    }
                 },
             )
         }

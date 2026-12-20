@@ -3,6 +3,8 @@ package com.noveldl.app.core.database
 import android.content.Context
 import androidx.room.Room
 import com.noveldl.app.core.database.dao.AvailablePluginDao
+import com.noveldl.app.core.database.dao.DownloadChapterDao
+import com.noveldl.app.core.database.dao.DownloadJobDao
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.database.dao.PluginRepositoryDao
 import dagger.Module
@@ -24,7 +26,9 @@ object DatabaseModule {
         context,
         NovelDlDatabase::class.java,
         NovelDlDatabase.DATABASE_NAME,
-    ).build()
+    )
+        .addMigrations(NovelDlDatabase.MIGRATION_1_2)
+        .build()
 
     @Provides
     fun providePluginRepositoryDao(db: NovelDlDatabase): PluginRepositoryDao =
@@ -37,4 +41,12 @@ object DatabaseModule {
     @Provides
     fun provideInstalledPluginDao(db: NovelDlDatabase): InstalledPluginDao =
         db.installedPluginDao()
+
+    @Provides
+    fun provideDownloadJobDao(db: NovelDlDatabase): DownloadJobDao =
+        db.downloadJobDao()
+
+    @Provides
+    fun provideDownloadChapterDao(db: NovelDlDatabase): DownloadChapterDao =
+        db.downloadChapterDao()
 }

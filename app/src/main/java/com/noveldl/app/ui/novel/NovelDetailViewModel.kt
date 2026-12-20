@@ -7,6 +7,9 @@ import com.noveldl.app.core.browse.ChapterRangeSelector
 import com.noveldl.app.core.browse.NovelUrlMatcher
 import com.noveldl.app.core.browse.PluginBrowseService
 import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.download.DownloadQueueManager
+import com.noveldl.app.core.download.EnqueueChapterSelection
+import com.noveldl.app.core.download.EnqueueDownloadRequest
 import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.SourceNovel
@@ -59,7 +62,9 @@ data class NovelDetailUiState(
     val settings: UserSettings = UserSettings(),
     val estimatedVolumeCount: Int = 0,
     val suggestedFileName: String = "",
+    val isEnqueueing: Boolean = false,
     val snackbarMessage: String? = null,
+    val snackbarShowQueueAction: Boolean = false,
 )
 
 private data class NovelDetailStateInternal(
@@ -91,7 +96,9 @@ private data class NovelDetailStateInternal(
     val challengeUrl: String? = null,
     val webViewUrl: String? = null,
     val webViewRetryTarget: WebViewRetryTarget = WebViewRetryTarget.NONE,
+    val isEnqueueing: Boolean = false,
     val snackbarMessage: String? = null,
+    val snackbarShowQueueAction: Boolean = false,
 )
 
 private enum class WebViewRetryTarget {
@@ -104,6 +111,7 @@ private enum class WebViewRetryTarget {
 class NovelDetailViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val browseService: PluginBrowseService,
+    private val downloadQueueManager: DownloadQueueManager,
     appPreferences: AppPreferences,
 ) : ViewModel() {
 
@@ -185,7 +193,9 @@ class NovelDetailViewModel @Inject constructor(
                 selectedIndices = state.selectedIndices,
                 totalCount = state.chapters.size,
             ),
+            isEnqueueing = state.isEnqueueing,
             snackbarMessage = state.snackbarMessage,
+            snackbarShowQueueAction = state.snackbarShowQueueAction,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -540,17 +550,74 @@ class NovelDetailViewModel @Inject constructor(
 
     fun confirmDownloadSelection() {
         val state = uiState.value
-        if (state.selectedIndices.isEmpty()) return
-        internal.update {
-            it.copy(
-                snackbarMessage = "Selected ${state.selectedIndices.size} chapter(s) " +
-                    "(${state.suggestedFileName}). Background EPUB 3 download queue arrives in Phase 4.",
+        if (state.selectedIndices.isEmpty() || state.isEnqueueing) return
+        val plugin = state.plugin ?: run {
+            internal.update {
+                it.copy(
+                    snackbarMessage = "Plugin is no longer installed.",
+                    snackbarShowQueueAction = false,
+                )
+            }
+            return
+        }
+
+        val sortedIndices = state.selectedIndices
+            .filter { it in state.chapters.indices }
+            .sorted()
+        if (sortedIndices.isEmpty()) return
+
+        val selectedChapters = sortedIndices.map { idx ->
+            EnqueueChapterSelection(
+                sourceChapterIndex = idx + 1,
+                chapter = state.chapters[idx],
             )
+        }
+        val novel = state.novel
+        val request = EnqueueDownloadRequest(
+            pluginId = plugin.id,
+            pluginName = plugin.name,
+            pluginSite = plugin.site,
+            pluginLanguage = plugin.lang,
+            novelPath = state.novelPath,
+            novelUrl = state.resolvedUrl.ifBlank { plugin.site },
+            novelTitle = state.title,
+            novelAuthor = novel?.author,
+            novelArtist = novel?.artist,
+            novelSummary = novel?.summary,
+            novelGenres = novel?.genres,
+            novelStatus = novel?.status,
+            novelCoverUrl = state.coverUrl,
+            chapters = selectedChapters,
+            includeImages = state.settings.includeChapterImages,
+            chaptersPerVolume = state.settings.chaptersPerVolume,
+            requestDelayMs = state.settings.requestDelayMs,
+        )
+
+        viewModelScope.launch {
+            internal.update { it.copy(isEnqueueing = true) }
+            val result = downloadQueueManager.enqueueDownload(request)
+            result.onSuccess {
+                internal.update {
+                    it.copy(
+                        isEnqueueing = false,
+                        snackbarMessage = "Queued ${selectedChapters.size} chapter(s) for EPUB 3 export.",
+                        snackbarShowQueueAction = true,
+                    )
+                }
+            }.onFailure { err ->
+                internal.update {
+                    it.copy(
+                        isEnqueueing = false,
+                        snackbarMessage = "Failed to queue download: ${err.message ?: "Unknown error"}",
+                        snackbarShowQueueAction = false,
+                    )
+                }
+            }
         }
     }
 
     fun clearSnackbar() {
-        internal.update { it.copy(snackbarMessage = null) }
+        internal.update { it.copy(snackbarMessage = null, snackbarShowQueueAction = false) }
     }
 
     private fun deduplicateChapters(
