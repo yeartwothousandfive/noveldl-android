@@ -448,4 +448,137 @@ class LnReaderJsRuntimeTest {
         assertEquals(403, thrown.httpStatus)
         assertEquals("$baseUrl/popular?page=1", thrown.url)
     }
+
+    @Test
+    fun popularNovelsPopulatesPluginDefaultFiltersAndMergesOverridesWithoutMutatingDefaults() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/api/series?sort=popular&limit=20&offset=0" -> MockResponse().setBody(
+                        """{"data":[{"title":"Default Sort Novel","slug":"default-sort","cover_url":"https://cdn.example.com/1.jpg"}]}""",
+                    )
+                    "/api/series?sort=update&limit=20&offset=0" -> MockResponse().setBody(
+                        """{"data":[{"title":"Latest Novel","slug":"latest-novel","cover_url":"https://cdn.example.com/2.jpg"}]}""",
+                    )
+                    "/api/series?sort=rating&status=ongoing&genres=action%2Cfantasy&limit=20&offset=0" -> MockResponse().setBody(
+                        """{"data":[{"title":"Filtered Novel","slug":"filtered-novel","cover_url":"https://cdn.example.com/3.jpg"}]}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val pluginScript = """
+            const { fetchApi } = require('@libs/fetch');
+            const { FilterTypes } = require('@libs/filterInputs');
+
+            class FilterAwarePlugin {
+              constructor() {
+                this.id = 'filter-aware';
+                this.name = 'Filter Aware';
+                this.version = '1.0.0';
+                this.site = '$baseUrl';
+                this.icon = '';
+                this.filters = {
+                  sort: {
+                    type: FilterTypes.Picker,
+                    label: 'Sort by',
+                    value: 'popular',
+                    options: [
+                      { label: 'Popular', value: 'popular' },
+                      { label: 'Rating', value: 'rating' },
+                    ],
+                  },
+                  status: {
+                    type: FilterTypes.Picker,
+                    label: 'Status',
+                    value: '',
+                    options: [{ label: 'All', value: '' }, { label: 'Ongoing', value: 'ongoing' }],
+                  },
+                  genres: {
+                    type: FilterTypes.CheckboxGroup,
+                    label: 'Genres',
+                    value: [],
+                    options: [{ label: 'Action', value: 'action' }, { label: 'Fantasy', value: 'fantasy' }],
+                  },
+                };
+              }
+
+              async popularNovels(pageNo, { showLatestNovels, filters }) {
+                const params = new URLSearchParams({
+                  sort: showLatestNovels ? 'update' : filters.sort.value,
+                });
+                if (filters.status.value) params.set('status', filters.status.value);
+                if (filters.genres.value.length) params.set('genres', filters.genres.value.join(','));
+                params.set('limit', '20');
+                params.set('offset', String(20 * (pageNo - 1)));
+                // Mutate passed filter array to verify plugin defaults are isolated by cloning.
+                filters.genres.value.push('mutated');
+
+                const res = await fetchApi(this.site + '/api/series?' + params.toString());
+                const body = await res.json();
+                return (body.data || []).map((item) => ({
+                  name: item.title,
+                  path: 'novels/' + item.slug,
+                  cover: item.cover_url,
+                }));
+              }
+            }
+
+            exports.default = new FilterAwarePlugin();
+        """.trimIndent()
+
+        runtime.openSession("filter-aware", pluginScript).use { session ->
+            assertTrue(session.metadata.hasFilters)
+
+            // Default options (filtersJson = null) must populate plugin.filters defaults.
+            val popular = session.popularNovels(1, PopularNovelsOptions(showLatestNovels = false))
+            assertEquals(1, popular.size)
+            assertEquals("Default Sort Novel", popular[0].name)
+
+            // Latest mode should still see clean, unmutated plugin defaults.
+            val latest = session.popularNovels(1, PopularNovelsOptions(showLatestNovels = true))
+            assertEquals(1, latest.size)
+            assertEquals("Latest Novel", latest[0].name)
+
+            // Partial filter overrides should merge over plugin defaults.
+            val filtered = session.popularNovels(
+                1,
+                PopularNovelsOptions(
+                    showLatestNovels = false,
+                    filtersJson = """{"sort":{"value":"rating"},"status":{"value":"ongoing"},"genres":{"value":["action","fantasy"]}}""",
+                ),
+            )
+            assertEquals(1, filtered.size)
+            assertEquals("Filtered Novel", filtered[0].name)
+        }
+    }
+
+    @Test
+    fun jsErrorsPreserveStackTraceSeparatelyFromMessage() = runBlocking {
+        val pluginScript = """
+            exports.default = {
+              id: 'boom-plugin',
+              name: 'Boom Plugin',
+              version: '1.0.0',
+              site: 'https://example.com',
+              icon: '',
+              async popularNovels() {
+                throw new TypeError('simulated boom');
+              }
+            };
+        """.trimIndent()
+
+        var thrown: PluginRuntimeException? = null
+        try {
+            runtime.popularNovels("boom-plugin", pluginScript, pageNo = 1)
+        } catch (e: PluginRuntimeException) {
+            thrown = e
+        }
+
+        assertTrue("Expected PluginRuntimeException", thrown != null)
+        assertEquals("simulated boom", thrown!!.message)
+        assertTrue("Expected non-blank JS stack trace", !thrown.jsStack.isNullOrBlank())
+    }
 }

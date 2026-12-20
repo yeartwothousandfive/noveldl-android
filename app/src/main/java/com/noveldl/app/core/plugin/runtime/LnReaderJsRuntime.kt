@@ -43,6 +43,7 @@ private data class JsEnvelope(
     val __error: Boolean = false,
     val data: JsonElement? = null,
     val message: String? = null,
+    val stack: String? = null,
     val code: String? = null,
     val status: Int? = null,
     val url: String? = null,
@@ -306,6 +307,7 @@ class PluginSession internal constructor(
                             code = envelope.code,
                             httpStatus = envelope.status,
                             url = envelope.url ?: challenge?.url,
+                            jsStack = envelope.stack,
                         )
                         if (!initial.isCloudflareChallenge && challenge != null) {
                             throw PluginRuntimeException(

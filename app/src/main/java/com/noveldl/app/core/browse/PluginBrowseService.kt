@@ -70,7 +70,7 @@ class PluginBrowseService @Inject constructor(
         pluginId: String,
         pageNo: Int,
         showLatest: Boolean,
-    ): Result<List<NovelItem>> = runSuspendCatching {
+    ): Result<List<NovelItem>> = runSuspendCatching("popularNovels($pluginId, p=$pageNo)") {
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
@@ -87,7 +87,7 @@ class PluginBrowseService @Inject constructor(
         pluginId: String,
         query: String,
         pageNo: Int,
-    ): Result<List<NovelItem>> = runSuspendCatching {
+    ): Result<List<NovelItem>> = runSuspendCatching("searchNovels($pluginId, p=$pageNo)") {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@runSuspendCatching emptyList()
         val plugin = installedPluginDao.getById(pluginId)
@@ -144,7 +144,7 @@ class PluginBrowseService @Inject constructor(
     suspend fun fetchNovelDetails(
         pluginId: String,
         novelPath: String,
-    ): Result<LoadedNovelDetail> = runSuspendCatching {
+    ): Result<LoadedNovelDetail> = runSuspendCatching("parseNovel($pluginId)") {
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
@@ -181,7 +181,7 @@ class PluginBrowseService @Inject constructor(
         startPage: Int,
         totalPages: Int,
         onPageLoaded: suspend (page: Int, chapters: List<ChapterItem>) -> Unit,
-    ): Result<Unit> = runSuspendCatching {
+    ): Result<Unit> = runSuspendCatching("parsePage($pluginId)") {
         if (startPage > totalPages) return@runSuspendCatching
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
         jsRuntime.openSession(pluginId, script).use { session ->
@@ -193,7 +193,7 @@ class PluginBrowseService @Inject constructor(
         }
     }
 
-    private inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
+    private inline fun <T> runSuspendCatching(operation: String, block: () -> T): Result<T> =
         try {
             Result.success(block())
         } catch (e: CancellationException) {
@@ -201,9 +201,13 @@ class PluginBrowseService @Inject constructor(
         } catch (e: Throwable) {
             val runtimeErr = e as? PluginRuntimeException
             if (runtimeErr?.isCloudflareChallenge == true) {
-                logger.w("Browse", "Cloudflare challenge encountered: ${runtimeErr.message}")
+                logger.w("Browse", "Cloudflare challenge [$operation]: ${runtimeErr.message}")
             } else {
-                logger.e("Browse", "Plugin browse error: ${e.message}", e)
+                val jsStackSuffix = runtimeErr?.jsStack
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "\nJS stack:\n$it" }
+                    .orEmpty()
+                logger.e("Browse", "Plugin browse error [$operation]: ${e.message}$jsStackSuffix", e)
             }
             Result.failure(e)
         }

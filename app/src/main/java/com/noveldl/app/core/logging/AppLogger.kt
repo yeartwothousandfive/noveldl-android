@@ -16,12 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.net.URI
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.IdentityHashMap
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -93,10 +92,11 @@ object LogRedactor {
 }
 
 /**
- * Pure thread-safe in-memory ring buffer backing [AppLogger], designed for easy JVM unit testing.
+ * Pure thread-safe in-memory log buffer backing [AppLogger], designed for easy JVM unit testing.
+ * By default retains full logs with no entry cap unless a finite [maxEntries] limit is provided.
  */
 class AppLogBuffer(
-    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    private val maxEntries: Int = UNLIMITED_ENTRIES,
 ) {
     private val lock = Any()
     private val idCounter = AtomicLong(0L)
@@ -129,7 +129,7 @@ class AppLogBuffer(
         )
 
         synchronized(lock) {
-            if (deque.size >= maxEntries) {
+            if (maxEntries < UNLIMITED_ENTRIES && deque.size >= maxEntries) {
                 deque.removeFirst()
             }
             deque.addLast(entry)
@@ -160,7 +160,7 @@ class AppLogBuffer(
             }
         }
 
-        val trimmed = if (parsed.size > maxEntries) {
+        val trimmed = if (maxEntries < UNLIMITED_ENTRIES && parsed.size > maxEntries) {
             parsed.takeLast(maxEntries)
         } else {
             parsed
@@ -170,7 +170,8 @@ class AppLogBuffer(
             val combined = if (deque.isEmpty()) {
                 trimmed
             } else {
-                (trimmed + deque).takeLast(maxEntries)
+                val merged = trimmed + deque
+                if (maxEntries < UNLIMITED_ENTRIES) merged.takeLast(maxEntries) else merged
             }
             deque.clear()
             deque.addAll(combined)
@@ -186,8 +187,8 @@ class AppLogBuffer(
     }
 
     companion object {
-        const val DEFAULT_MAX_ENTRIES = 1000
-        private const val MAX_STACK_LINES = 250
+        const val UNLIMITED_ENTRIES = Int.MAX_VALUE
+        const val DEFAULT_MAX_ENTRIES = UNLIMITED_ENTRIES
 
         val TIMESTAMP_FMT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
@@ -212,15 +213,28 @@ class AppLogBuffer(
         }
 
         private fun formatThrowable(throwable: Throwable): String {
-            val sw = StringWriter()
-            throwable.printStackTrace(PrintWriter(sw))
-            val lines = sw.toString().lines().filter { it.isNotBlank() }
-            val truncated = if (lines.size > MAX_STACK_LINES) {
-                lines.take(MAX_STACK_LINES) + "    ... (${lines.size - MAX_STACK_LINES} more lines)"
-            } else {
-                lines
+            val sb = StringBuilder()
+            val visited = IdentityHashMap<Throwable, Boolean>()
+
+            fun appendThrowable(t: Throwable, prefix: String) {
+                if (visited.put(t, true) != null) {
+                    sb.append(prefix).append("[CIRCULAR REFERENCE: ").append(t).append("]\n")
+                    return
+                }
+                sb.append(prefix).append(t).append('\n')
+                for (frame in t.stackTrace) {
+                    sb.append("\tat ").append(frame).append('\n')
+                }
+                for (suppressed in t.suppressed) {
+                    appendThrowable(suppressed, "\tSuppressed: ")
+                }
+                t.cause?.let { cause ->
+                    appendThrowable(cause, "Caused by: ")
+                }
             }
-            return LogRedactor.redact(truncated.joinToString("\n"))
+
+            appendThrowable(throwable, "")
+            return LogRedactor.redact(sb.toString().trimEnd())
         }
     }
 }
@@ -276,12 +290,7 @@ class AppLogger @Inject constructor(
         if (BuildConfig.DEBUG || level == LogLevel.WARN || level == LogLevel.ERROR) {
             runCatching {
                 val logTag = "NovelDL/${entry.tag}".take(23)
-                when (level) {
-                    LogLevel.DEBUG -> Log.d(logTag, entry.message)
-                    LogLevel.INFO -> Log.i(logTag, entry.message)
-                    LogLevel.WARN -> Log.w(logTag, entry.message)
-                    LogLevel.ERROR -> Log.e(logTag, entry.message)
-                }
+                logToLogcatChunked(level, logTag, entry.message)
             }
         }
     }
@@ -439,22 +448,35 @@ class AppLogger @Inject constructor(
             runCatching {
                 val file = activeLogFile()
                 file.appendText("${entry.formatLine()}\n")
-                if (file.length() > MAX_LOG_FILE_BYTES) {
-                    val snapshot = buffer.entries.value
-                    val content = if (snapshot.isEmpty()) {
-                        ""
-                    } else {
-                        snapshot.joinToString("\n", postfix = "\n") { it.formatLine() }
-                    }
-                    file.writeText(content)
-                }
             }
+        }
+    }
+
+    private fun logToLogcatChunked(level: LogLevel, logTag: String, message: String) {
+        if (message.length <= LOGCAT_CHUNK_SIZE) {
+            emitLogcat(level, logTag, message)
+            return
+        }
+        var offset = 0
+        while (offset < message.length) {
+            val end = (offset + LOGCAT_CHUNK_SIZE).coerceAtMost(message.length)
+            emitLogcat(level, logTag, message.substring(offset, end))
+            offset = end
+        }
+    }
+
+    private fun emitLogcat(level: LogLevel, logTag: String, chunk: String) {
+        when (level) {
+            LogLevel.DEBUG -> Log.d(logTag, chunk)
+            LogLevel.INFO -> Log.i(logTag, chunk)
+            LogLevel.WARN -> Log.w(logTag, chunk)
+            LogLevel.ERROR -> Log.e(logTag, chunk)
         }
     }
 
     companion object {
         const val ACTIVE_LOG_FILENAME = "noveldl-app.log"
-        private const val MAX_LOG_FILE_BYTES = 1024L * 1024L
+        private const val LOGCAT_CHUNK_SIZE = 3500
         private val EXPORT_FILENAME_FMT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
                 .withZone(ZoneOffset.UTC)

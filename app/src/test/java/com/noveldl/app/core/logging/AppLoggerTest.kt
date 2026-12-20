@@ -90,6 +90,23 @@ cf_clearance=another_secret_token; path=/"""
         assertTrue("Expected full stack trace (>14 lines), got ${lines.size}", lines.size > 14)
         assertTrue(entry.message.contains("Caused by: java.lang.IllegalArgumentException: root failure detail"))
         assertFalse(entry.message.contains("more lines)"))
+        assertFalse("Should not elide frames with '... N more'", entry.message.contains("... ") && entry.message.contains(" more"))
+    }
+
+    @Test
+    fun defaultBufferRecordsFullLogsWithoutCappingAtOneThousandEntries() {
+        val buffer = AppLogBuffer()
+        val t0 = Instant.parse("2026-12-20T00:00:00.000Z")
+
+        val total = 1500
+        for (i in 1..total) {
+            buffer.append(LogLevel.DEBUG, "HTTP", "entry #$i", timestamp = t0.plusMillis(i.toLong()))
+        }
+
+        val entries = buffer.entries.value
+        assertEquals(total, entries.size)
+        assertEquals("entry #1", entries.first().message)
+        assertEquals("entry #$total", entries.last().message)
     }
 
     @Test

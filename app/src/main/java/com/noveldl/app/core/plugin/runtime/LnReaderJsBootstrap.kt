@@ -1199,16 +1199,73 @@ internal object LnReaderJsBootstrap {
     return JSON.stringify({
       __error: true,
       message: (err && err.message) ? String(err.message) : String(err),
+      stack: (err && err.stack) ? String(err.stack) : null,
       code: (err && err.code) ? String(err.code) : null,
       status: (err && typeof err.status === 'number') ? err.status : null,
       url: (err && err.url) ? String(err.url) : null,
     });
   }
 
+  function cloneFilterValue(val, depth) {
+    if (depth > 8 || val === null || val === undefined) return val;
+    if (Array.isArray(val)) {
+      var arr = [];
+      for (var i = 0; i < val.length; i++) {
+        arr.push(cloneFilterValue(val[i], depth + 1));
+      }
+      return arr;
+    }
+    if (typeof val === 'object') {
+      var out = {};
+      var keys = Object.keys(val);
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (typeof val[key] !== 'function') {
+          out[key] = cloneFilterValue(val[key], depth + 1);
+        }
+      }
+      return out;
+    }
+    return val;
+  }
+
+  function buildPopularFilters(pluginFilters, filtersJson) {
+    var base = (pluginFilters && typeof pluginFilters === 'object')
+      ? cloneFilterValue(pluginFilters, 0)
+      : {};
+    if (filtersJson) {
+      var overrides = JSON.parse(filtersJson);
+      if (overrides && typeof overrides === 'object') {
+        var keys = Object.keys(overrides);
+        for (var i = 0; i < keys.length; i++) {
+          var key = keys[i];
+          var nextVal = overrides[key];
+          var prevVal = base[key];
+          if (
+            prevVal && typeof prevVal === 'object' && !Array.isArray(prevVal) &&
+            nextVal && typeof nextVal === 'object' && !Array.isArray(nextVal)
+          ) {
+            var merged = cloneFilterValue(prevVal, 0);
+            var subKeys = Object.keys(nextVal);
+            for (var j = 0; j < subKeys.length; j++) {
+              merged[subKeys[j]] = cloneFilterValue(nextVal[subKeys[j]], 0);
+            }
+            base[key] = merged;
+          } else {
+            base[key] = cloneFilterValue(nextVal, 0);
+          }
+        }
+      }
+    }
+    return base;
+  }
+
   global.__invokePopular = async function(pageNo, showLatest, filtersJson) {
     try {
-      var opts = { showLatestNovels: !!showLatest };
-      if (filtersJson) opts.filters = JSON.parse(filtersJson);
+      var opts = {
+        showLatestNovels: !!showLatest,
+        filters: buildPopularFilters(global.__plugin && global.__plugin.filters, filtersJson),
+      };
       var result = await global.__plugin.popularNovels(pageNo, opts);
       return JSON.stringify({ __ok: true, data: Array.isArray(result) ? result : [] });
     } catch (err) {

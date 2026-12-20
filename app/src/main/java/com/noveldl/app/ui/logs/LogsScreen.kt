@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -170,7 +172,7 @@ fun LogsScreen(
     val activeJobCount by viewModel.activeJobCount.collectAsStateWithLifecycle()
 
     var selectedLevelName by rememberSaveable { mutableStateOf<String?>(null) }
-    var wrapLines by rememberSaveable { mutableStateOf(false) }
+    var wrapLines by rememberSaveable { mutableStateOf(true) }
     var justCopied by remember { mutableStateOf(false) }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -202,8 +204,7 @@ fun LogsScreen(
 
     val levelCounts = remember(allEntries) { allEntries.groupingBy { it.level }.eachCount() }
 
-    val verticalScrollState = rememberScrollState()
-    val horizontalScrollState = rememberScrollState()
+    val listState = rememberLazyListState()
 
     LaunchedEffect(justCopied) {
         if (justCopied) {
@@ -214,9 +215,10 @@ fun LogsScreen(
 
     var autoScrollPending by remember(selectedLevelName) { mutableStateOf(true) }
 
-    LaunchedEffect(autoScrollPending, verticalScrollState.maxValue) {
-        if (autoScrollPending && verticalScrollState.maxValue in 1 until Int.MAX_VALUE) {
-            verticalScrollState.scrollTo(verticalScrollState.maxValue)
+    LaunchedEffect(autoScrollPending, filteredEntries.size) {
+        if (autoScrollPending && filteredEntries.isNotEmpty()) {
+            // Item 0 is the diagnostic header; entries occupy indices 1..filteredEntries.size.
+            listState.scrollToItem(filteredEntries.size)
             autoScrollPending = false
         }
     }
@@ -226,10 +228,22 @@ fun LogsScreen(
             val report = withContext(Dispatchers.Default) {
                 viewModel.formatReport(selectedLevel, installedPluginCount, activeJobCount)
             }
-            val clipboard = context.getSystemService(ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(ClipData.newPlainText("NovelDL Logs", report))
-            justCopied = true
-            Toast.makeText(context, "Copied logs to clipboard", Toast.LENGTH_SHORT).show()
+            val copied = runCatching {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    ?: return@runCatching false
+                clipboard.setPrimaryClip(ClipData.newPlainText("NovelDL Logs", report))
+                true
+            }.getOrDefault(false)
+            if (copied) {
+                justCopied = true
+                Toast.makeText(context, "Copied logs to clipboard", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    "Logs too large for clipboard — use Save .log or Share",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
         }
     }
 
@@ -313,19 +327,6 @@ fun LogsScreen(
     }
 
     val colorScheme = MaterialTheme.colorScheme
-    val annotatedLogs = remember(diagnosticHeader, filteredEntries, colorScheme) {
-        buildLogAnnotatedString(
-            header = diagnosticHeader,
-            entries = filteredEntries,
-            headerColor = colorScheme.onSurfaceVariant,
-            timestampColor = colorScheme.onSurfaceVariant,
-            errorColor = colorScheme.error,
-            warnColor = colorScheme.tertiary,
-            infoColor = colorScheme.primary,
-            debugColor = colorScheme.outline,
-            messageColor = colorScheme.onSurface,
-        )
-    }
 
     Scaffold(
         topBar = {
@@ -440,24 +441,77 @@ fun LogsScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    val bodyModifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(verticalScrollState)
-                        .let { mod ->
-                            if (wrapLines) mod else mod.horizontalScroll(horizontalScrollState)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        item(key = "diagnostic_header") {
+                            val headerModifier = if (wrapLines) {
+                                Modifier.fillMaxWidth()
+                            } else {
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            }
+                            Box(modifier = headerModifier.padding(bottom = 10.dp)) {
+                                SelectionContainer {
+                                    Text(
+                                        text = diagnosticHeader.trimEnd(),
+                                        color = colorScheme.onSurfaceVariant,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        softWrap = wrapLines,
+                                    )
+                                }
+                            }
                         }
-                        .padding(12.dp)
 
-                    Box(modifier = bodyModifier) {
-                        SelectionContainer {
-                            Text(
-                                text = annotatedLogs,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                softWrap = wrapLines,
-                            )
+                        if (filteredEntries.isEmpty()) {
+                            item(key = "empty_logs") {
+                                Text(
+                                    text = "(no log entries)",
+                                    color = colorScheme.onSurfaceVariant,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                )
+                            }
+                        } else {
+                            items(
+                                items = filteredEntries,
+                                key = { it.id },
+                            ) { entry ->
+                                val formattedEntry = remember(entry, colorScheme) {
+                                    buildLogEntryAnnotatedString(
+                                        entry = entry,
+                                        timestampColor = colorScheme.onSurfaceVariant,
+                                        errorColor = colorScheme.error,
+                                        warnColor = colorScheme.tertiary,
+                                        infoColor = colorScheme.primary,
+                                        debugColor = colorScheme.outline,
+                                        messageColor = colorScheme.onSurface,
+                                    )
+                                }
+                                val entryModifier = if (wrapLines) {
+                                    Modifier.fillMaxWidth()
+                                } else {
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                }
+                                Box(modifier = entryModifier) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = formattedEntry,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 18.sp,
+                                            softWrap = wrapLines,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -507,10 +561,8 @@ fun LogsScreen(
     }
 }
 
-private fun buildLogAnnotatedString(
-    header: String,
-    entries: List<LogEntry>,
-    headerColor: Color,
+private fun buildLogEntryAnnotatedString(
+    entry: LogEntry,
     timestampColor: Color,
     errorColor: Color,
     warnColor: Color,
@@ -518,35 +570,22 @@ private fun buildLogAnnotatedString(
     debugColor: Color,
     messageColor: Color,
 ): AnnotatedString = buildAnnotatedString {
-    withStyle(SpanStyle(color = headerColor)) {
-        append(header.trimEnd())
-        append("\n\n")
+    val levelColor = when (entry.level) {
+        LogLevel.ERROR -> errorColor
+        LogLevel.WARN -> warnColor
+        LogLevel.INFO -> infoColor
+        LogLevel.DEBUG -> debugColor
     }
-    if (entries.isEmpty()) {
-        withStyle(SpanStyle(color = headerColor)) {
-            append("(no log entries)")
-        }
-        return@buildAnnotatedString
+    withStyle(SpanStyle(color = timestampColor)) {
+        append(entry.timestampUtc)
+        append(' ')
     }
-    entries.forEachIndexed { index, entry ->
-        if (index > 0) append('\n')
-        val levelColor = when (entry.level) {
-            LogLevel.ERROR -> errorColor
-            LogLevel.WARN -> warnColor
-            LogLevel.INFO -> infoColor
-            LogLevel.DEBUG -> debugColor
-        }
-        withStyle(SpanStyle(color = timestampColor)) {
-            append(entry.timestampUtc)
-            append(' ')
-        }
-        withStyle(SpanStyle(color = levelColor, fontWeight = FontWeight.SemiBold)) {
-            append("[${entry.level.shortLabel}] ")
-            append(entry.tag)
-            append(": ")
-        }
-        withStyle(SpanStyle(color = if (entry.level == LogLevel.ERROR) errorColor else messageColor)) {
-            append(entry.message)
-        }
+    withStyle(SpanStyle(color = levelColor, fontWeight = FontWeight.SemiBold)) {
+        append("[${entry.level.shortLabel}] ")
+        append(entry.tag)
+        append(": ")
+    }
+    withStyle(SpanStyle(color = if (entry.level == LogLevel.ERROR) errorColor else messageColor)) {
+        append(entry.message)
     }
 }

@@ -64,7 +64,8 @@ object NetworkModule {
         .addInterceptor(UserAgentInterceptor(userAgentProvider))
         .addInterceptor { chain ->
             val request = chain.request()
-            val target = "${request.method} ${request.url.host}${request.url.encodedPath}"
+            val queryPart = request.url.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+            val target = "${request.method} ${request.url.host}${request.url.encodedPath}$queryPart"
             val startedAtMs = System.currentTimeMillis()
             try {
                 val response = chain.proceed(request)

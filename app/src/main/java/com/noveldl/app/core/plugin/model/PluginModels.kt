@@ -79,6 +79,7 @@ class PluginRuntimeException(
     val code: String? = null,
     val httpStatus: Int? = null,
     val url: String? = null,
+    val jsStack: String? = null,
     cause: Throwable? = null,
 ) : Exception(message, cause) {
     val isCloudflareChallenge: Boolean
