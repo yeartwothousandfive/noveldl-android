@@ -1,5 +1,7 @@
 package com.noveldl.app.core.plugin.runtime
 
+import com.noveldl.app.core.network.ChallengeSignal
+import com.noveldl.app.core.network.CloudflareDetector
 import com.noveldl.app.core.network.UserAgentProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,6 +18,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.nio.charset.Charset
+import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
 internal data class NativeFormField(
@@ -54,6 +57,13 @@ internal class JsRuntimeFetchBridge(
     json: Json,
 ) {
     private val bridgeJson = Json(json) { encodeDefaults = true }
+    private val lastChallenge = AtomicReference<ChallengeSignal?>(null)
+
+    fun clearLastChallenge() {
+        lastChallenge.set(null)
+    }
+
+    fun consumeLastChallenge(): ChallengeSignal? = lastChallenge.getAndSet(null)
 
     suspend fun execute(requestJson: String): String = withContext(Dispatchers.IO) {
         val req = try {
@@ -156,12 +166,21 @@ internal class JsRuntimeFetchBridge(
                 for (name in response.headers.names()) {
                     responseHeaders[name.lowercase()] = response.headers.values(name).joinToString(", ")
                 }
+                val finalUrl = response.request.url.toString()
+                CloudflareDetector.detectChallenge(
+                    url = finalUrl,
+                    statusCode = response.code,
+                    headers = responseHeaders,
+                    body = bodyText,
+                )?.let { signal ->
+                    lastChallenge.set(signal)
+                }
                 bridgeJson.encodeToString(
                     NativeFetchResponse(
                         ok = response.isSuccessful,
                         status = response.code,
                         statusText = response.message,
-                        url = response.request.url.toString(),
+                        url = finalUrl,
                         headers = responseHeaders,
                         bodyText = bodyText,
                     ),

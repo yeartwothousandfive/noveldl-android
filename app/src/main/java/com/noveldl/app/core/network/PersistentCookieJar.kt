@@ -189,6 +189,24 @@ class PersistentCookieJar(
         }
     }
 
+    /**
+     * Returns whether a Cloudflare clearance cookie (`cf_clearance`) is currently stored for [urlString].
+     */
+    fun hasClearanceCookie(urlString: String): Boolean {
+        val url = urlString.toHttpUrlOrNull() ?: return false
+        return loadForRequest(url).any { cookie ->
+            cookie.name.equals("cf_clearance", ignoreCase = true) && cookie.value.isNotBlank()
+        }
+    }
+
+    /**
+     * Returns a formatted `name=value; ...` Cookie header for [urlString], or empty string if none match.
+     */
+    fun cookieHeaderForUrl(urlString: String): String {
+        val url = urlString.toHttpUrlOrNull() ?: return ""
+        return loadForRequest(url).joinToString("; ") { "${it.name}=${it.value}" }
+    }
+
     fun clearForHost(host: String) {
         val normalized = host.lowercase()
         synchronized(lock) {

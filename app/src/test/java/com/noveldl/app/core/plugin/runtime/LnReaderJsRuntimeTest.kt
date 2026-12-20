@@ -403,4 +403,49 @@ class LnReaderJsRuntimeTest {
         assertTrue(thrown != null)
         assertTrue(thrown!!.message!!.contains("http://", ignoreCase = true))
     }
+
+    @Test
+    fun fetchTextSwallowedCloudflare403StillSurfacesChallengeException() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(403)
+                .addHeader("server", "cloudflare")
+                .addHeader("cf-mitigated", "challenge")
+                .setBody("<html><head><title>Just a moment...</title></head><body>cf-turnstile</body></html>"),
+        )
+
+        val pluginScript = """
+            const { fetchText } = require('@libs/fetch');
+            const { load } = require('cheerio');
+
+            exports.default = {
+              id: 'legacy-fetchtext',
+              name: 'Legacy FetchText Plugin',
+              version: '1.0.0',
+              site: '$baseUrl',
+              icon: '',
+              async popularNovels(pageNo) {
+                const html = await fetchText(this.site + '/popular?page=' + pageNo);
+                const ${'$'} = load(html);
+                return ${'$'}('.novel').map((_, el) => ({
+                  name: ${'$'}(el).text(),
+                  path: ${'$'}(el).attr('href') || '',
+                })).get();
+              }
+            };
+        """.trimIndent()
+
+        var thrown: PluginRuntimeException? = null
+        try {
+            runtime.popularNovels("legacy-fetchtext", pluginScript, pageNo = 1)
+        } catch (e: PluginRuntimeException) {
+            thrown = e
+        }
+
+        assertTrue("Expected Cloudflare PluginRuntimeException", thrown != null)
+        assertTrue(thrown!!.isCloudflareChallenge)
+        assertEquals(403, thrown.httpStatus)
+        assertEquals("$baseUrl/popular?page=1", thrown.url)
+    }
 }

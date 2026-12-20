@@ -1,0 +1,212 @@
+package com.noveldl.app.core.browse
+
+import com.noveldl.app.core.database.dao.InstalledPluginDao
+import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.plugin.model.ChapterItem
+import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PluginRuntimeException
+import com.noveldl.app.core.plugin.model.PopularNovelsOptions
+import com.noveldl.app.core.plugin.model.SourceNovel
+import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
+import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class LoadedNovelDetail(
+    val plugin: InstalledPluginEntity,
+    val novel: SourceNovel,
+    val resolvedUrl: String,
+    val hasParsePage: Boolean,
+)
+
+sealed interface GlobalSearchPluginOutcome {
+    data object Loading : GlobalSearchPluginOutcome
+
+    data class Success(
+        val novels: List<NovelItem>,
+    ) : GlobalSearchPluginOutcome
+
+    data class Error(
+        val message: String,
+        val isCloudflareChallenge: Boolean,
+        val challengeUrl: String,
+    ) : GlobalSearchPluginOutcome
+}
+
+data class GlobalSearchPluginUpdate(
+    val plugin: InstalledPluginEntity,
+    val outcome: GlobalSearchPluginOutcome,
+)
+
+/**
+ * Coordinates runtime execution of installed LNReader plugins for browsing, global/per-source
+ * search, novel detail parsing, and paginated chapter fetching.
+ */
+@Singleton
+class PluginBrowseService @Inject constructor(
+    private val installedPluginDao: InstalledPluginDao,
+    private val repositoryManager: PluginRepositoryManager,
+    private val jsRuntime: LnReaderJsRuntime,
+) {
+    fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> =
+        installedPluginDao.observeAll()
+
+    suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
+        installedPluginDao.getById(pluginId)
+
+    suspend fun fetchPopularNovels(
+        pluginId: String,
+        pageNo: Int,
+        showLatest: Boolean,
+    ): Result<List<NovelItem>> = runSuspendCatching {
+        val plugin = installedPluginDao.getById(pluginId)
+            ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
+        val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
+        val raw = jsRuntime.popularNovels(
+            pluginId = pluginId,
+            scriptCode = script,
+            pageNo = pageNo,
+            options = PopularNovelsOptions(showLatestNovels = showLatest),
+        )
+        raw.map { normalizeNovelItem(it, plugin.site) }
+    }
+
+    suspend fun searchNovels(
+        pluginId: String,
+        query: String,
+        pageNo: Int,
+    ): Result<List<NovelItem>> = runSuspendCatching {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@runCatching emptyList()
+        val plugin = installedPluginDao.getById(pluginId)
+            ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
+        val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
+        val raw = jsRuntime.searchNovels(
+            pluginId = pluginId,
+            scriptCode = script,
+            searchTerm = trimmed,
+            pageNo = pageNo,
+        )
+        raw.map { normalizeNovelItem(it, plugin.site) }
+    }
+
+    /**
+     * Searches across all [plugins] concurrently with bounded parallelism, streaming updates
+     * as each source starts and completes.
+     */
+    fun searchAcrossPlugins(
+        plugins: List<InstalledPluginEntity>,
+        query: String,
+    ): Flow<GlobalSearchPluginUpdate> = channelFlow {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || plugins.isEmpty()) return@channelFlow
+
+        val semaphore = Semaphore(MAX_CONCURRENT_SEARCHES)
+        coroutineScope {
+            plugins.map { plugin ->
+                async {
+                    send(GlobalSearchPluginUpdate(plugin, GlobalSearchPluginOutcome.Loading))
+                    val outcome = semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            val novels = searchNovels(plugin.id, trimmed, pageNo = 1).getOrThrow()
+                            GlobalSearchPluginOutcome.Success(novels)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            val runtimeErr = e as? PluginRuntimeException
+                            GlobalSearchPluginOutcome.Error(
+                                message = e.message ?: "Search failed",
+                                isCloudflareChallenge = runtimeErr?.isCloudflareChallenge == true,
+                                challengeUrl = runtimeErr?.url?.takeIf { it.isNotBlank() }
+                                    ?: plugin.site,
+                            )
+                        }
+                    }
+                    send(GlobalSearchPluginUpdate(plugin, outcome))
+                }
+            }.awaitAll()
+        }
+    }
+
+    suspend fun fetchNovelDetails(
+        pluginId: String,
+        novelPath: String,
+    ): Result<LoadedNovelDetail> = runSuspendCatching {
+        val plugin = installedPluginDao.getById(pluginId)
+            ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
+        val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
+
+        jsRuntime.openSession(pluginId, script).use { session ->
+            val rawNovel = session.parseNovel(novelPath)
+            val resolvedUrl = runCatching {
+                session.resolveUrl(novelPath, isNovel = true)
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: NovelUrlMatcher.resolveHttpUrl(novelPath, plugin.site)
+                ?: plugin.site
+
+            val normalizedNovel = rawNovel.copy(
+                path = rawNovel.path.ifBlank { novelPath },
+                cover = NovelUrlMatcher.resolveHttpUrl(rawNovel.cover, plugin.site) ?: rawNovel.cover,
+            )
+
+            LoadedNovelDetail(
+                plugin = plugin,
+                novel = normalizedNovel,
+                resolvedUrl = resolvedUrl,
+                hasParsePage = session.metadata.hasParsePage,
+            )
+        }
+    }
+
+    /**
+     * Fetches paginated chapters (`startPage..totalPages`) inside a single QuickJS session,
+     * invoking [onPageLoaded] after each page so UI progress updates incrementally.
+     */
+    suspend fun fetchChapterPages(
+        pluginId: String,
+        novelPath: String,
+        startPage: Int,
+        totalPages: Int,
+        onPageLoaded: suspend (page: Int, chapters: List<ChapterItem>) -> Unit,
+    ): Result<Unit> = runSuspendCatching {
+        if (startPage > totalPages) return@runCatching
+        val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
+        jsRuntime.openSession(pluginId, script).use { session ->
+            for (page in startPage..totalPages) {
+                currentCoroutineContext().ensureActive()
+                val sourcePage = session.parsePage(novelPath, page.toString())
+                onPageLoaded(page, sourcePage.chapters)
+            }
+        }
+    }
+
+    private inline fun <T> runSuspendCatching(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+
+    private fun normalizeNovelItem(item: NovelItem, site: String): NovelItem =
+        item.copy(
+            name = item.name.trim(),
+            cover = NovelUrlMatcher.resolveHttpUrl(item.cover, site) ?: item.cover,
+        )
+
+    companion object {
+        private const val MAX_CONCURRENT_SEARCHES = 3
+    }
+}

@@ -1,0 +1,574 @@
+package com.noveldl.app.ui.novel
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.noveldl.app.core.browse.ChapterRangeSelector
+import com.noveldl.app.core.browse.NovelUrlMatcher
+import com.noveldl.app.core.browse.PluginBrowseService
+import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.plugin.model.ChapterItem
+import com.noveldl.app.core.plugin.model.PluginRuntimeException
+import com.noveldl.app.core.plugin.model.SourceNovel
+import com.noveldl.app.core.preferences.AppPreferences
+import com.noveldl.app.core.preferences.UserSettings
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class IndexedChapter(
+    val index: Int,
+    val chapter: ChapterItem,
+)
+
+data class NovelDetailUiState(
+    val pluginId: String = "",
+    val novelPath: String = "",
+    val plugin: InstalledPluginEntity? = null,
+    val title: String = "",
+    val coverUrl: String? = null,
+    val resolvedUrl: String = "",
+    val novel: SourceNovel? = null,
+    val chapters: List<ChapterItem> = emptyList(),
+    val visibleChapters: List<IndexedChapter> = emptyList(),
+    val selectedIndices: Set<Int> = emptySet(),
+    val selectionSummary: String = "No chapters selected",
+    val rangeStartInput: String = "",
+    val rangeEndInput: String = "",
+    val rangeError: String? = null,
+    val chapterFilterQuery: String = "",
+    val sortAscending: Boolean = true,
+    val isLoading: Boolean = true,
+    val isLoadingChapterPages: Boolean = false,
+    val loadedChapterPages: Int = 0,
+    val totalChapterPages: Int = 0,
+    val chapterPagesError: String? = null,
+    val isChapterPagesCloudflare: Boolean = false,
+    val chapterPagesChallengeUrl: String? = null,
+    val errorMessage: String? = null,
+    val isCloudflareError: Boolean = false,
+    val challengeUrl: String? = null,
+    val webViewUrl: String? = null,
+    val settings: UserSettings = UserSettings(),
+    val estimatedVolumeCount: Int = 0,
+    val suggestedFileName: String = "",
+    val snackbarMessage: String? = null,
+)
+
+private data class NovelDetailStateInternal(
+    val pluginId: String = "",
+    val novelPath: String = "",
+    val plugin: InstalledPluginEntity? = null,
+    val initialName: String = "",
+    val initialCover: String? = null,
+    val resolvedUrl: String = "",
+    val novel: SourceNovel? = null,
+    val chapters: List<ChapterItem> = emptyList(),
+    val selectedIndices: Set<Int> = emptySet(),
+    val userEditedSelection: Boolean = false,
+    val rangeStartInput: String = "",
+    val rangeEndInput: String = "",
+    val rangeError: String? = null,
+    val chapterFilterQuery: String = "",
+    val sortAscending: Boolean = true,
+    val isLoading: Boolean = true,
+    val isLoadingChapterPages: Boolean = false,
+    val loadedChapterPages: Int = 0,
+    val totalChapterPages: Int = 0,
+    val nextPageToLoad: Int = 1,
+    val chapterPagesError: String? = null,
+    val isChapterPagesCloudflare: Boolean = false,
+    val chapterPagesChallengeUrl: String? = null,
+    val errorMessage: String? = null,
+    val isCloudflareError: Boolean = false,
+    val challengeUrl: String? = null,
+    val webViewUrl: String? = null,
+    val webViewRetryTarget: WebViewRetryTarget = WebViewRetryTarget.NONE,
+    val snackbarMessage: String? = null,
+)
+
+private enum class WebViewRetryTarget {
+    NONE,
+    NOVEL_DETAILS,
+    CHAPTER_PAGES,
+}
+
+@HiltViewModel
+class NovelDetailViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val browseService: PluginBrowseService,
+    appPreferences: AppPreferences,
+) : ViewModel() {
+
+    private val pluginId: String = savedStateHandle.get<String>("pluginId").orEmpty()
+    private val novelPath: String = savedStateHandle.get<String>("path").orEmpty()
+    private val initialName: String = savedStateHandle.get<String>("name").orEmpty()
+    private val initialCover: String? = savedStateHandle.get<String>("cover")?.takeIf { it.isNotBlank() }
+
+    private val internal = MutableStateFlow(
+        NovelDetailStateInternal(
+            pluginId = pluginId,
+            novelPath = novelPath,
+            initialName = initialName,
+            initialCover = initialCover,
+        ),
+    )
+
+    private var loadJob: Job? = null
+    private var pagesJob: Job? = null
+
+    val uiState: StateFlow<NovelDetailUiState> = combine(
+        internal,
+        appPreferences.settings,
+    ) { state, settings ->
+        val effectiveTitle = state.novel?.name?.takeIf { it.isNotBlank() }
+            ?: state.initialName.ifBlank { "Novel Preview" }
+        val effectiveCover = state.novel?.cover?.takeIf { it.isNotBlank() } ?: state.initialCover
+        val filter = state.chapterFilterQuery.trim()
+
+        val indexed = state.chapters.mapIndexed { idx, ch -> IndexedChapter(idx, ch) }
+        val filtered = if (filter.isEmpty()) {
+            indexed
+        } else {
+            indexed.filter { item ->
+                item.chapter.name.contains(filter, ignoreCase = true) ||
+                    (item.index + 1).toString() == filter
+            }
+        }
+        val visible = if (state.sortAscending) filtered else filtered.asReversed()
+
+        NovelDetailUiState(
+            pluginId = state.pluginId,
+            novelPath = state.novelPath,
+            plugin = state.plugin,
+            title = effectiveTitle,
+            coverUrl = effectiveCover,
+            resolvedUrl = state.resolvedUrl,
+            novel = state.novel,
+            chapters = state.chapters,
+            visibleChapters = visible,
+            selectedIndices = state.selectedIndices,
+            selectionSummary = ChapterRangeSelector.formatSelectionSummary(
+                state.selectedIndices,
+                state.chapters.size,
+            ),
+            rangeStartInput = state.rangeStartInput,
+            rangeEndInput = state.rangeEndInput,
+            rangeError = state.rangeError,
+            chapterFilterQuery = state.chapterFilterQuery,
+            sortAscending = state.sortAscending,
+            isLoading = state.isLoading,
+            isLoadingChapterPages = state.isLoadingChapterPages,
+            loadedChapterPages = state.loadedChapterPages,
+            totalChapterPages = state.totalChapterPages,
+            chapterPagesError = state.chapterPagesError,
+            isChapterPagesCloudflare = state.isChapterPagesCloudflare,
+            chapterPagesChallengeUrl = state.chapterPagesChallengeUrl,
+            errorMessage = state.errorMessage,
+            isCloudflareError = state.isCloudflareError,
+            challengeUrl = state.challengeUrl,
+            webViewUrl = state.webViewUrl,
+            settings = settings,
+            estimatedVolumeCount = ChapterRangeSelector.estimateVolumeCount(
+                selectedCount = state.selectedIndices.size,
+                chaptersPerVolume = settings.chaptersPerVolume,
+            ),
+            suggestedFileName = ChapterRangeSelector.buildSuggestedFileName(
+                novelTitle = effectiveTitle,
+                selectedIndices = state.selectedIndices,
+                totalCount = state.chapters.size,
+            ),
+            snackbarMessage = state.snackbarMessage,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = NovelDetailUiState(
+            pluginId = pluginId,
+            novelPath = novelPath,
+            title = initialName.ifBlank { "Novel Preview" },
+            coverUrl = initialCover,
+        ),
+    )
+
+    init {
+        loadNovel()
+    }
+
+    fun loadNovel() {
+        loadJob?.cancel()
+        pagesJob?.cancel()
+        loadJob = viewModelScope.launch {
+            val plugin = browseService.getInstalledPlugin(pluginId)
+            val fallbackUrl = plugin?.site?.let {
+                NovelUrlMatcher.resolveHttpUrl(novelPath, it) ?: it
+            }.orEmpty()
+
+            internal.update {
+                it.copy(
+                    plugin = plugin,
+                    resolvedUrl = it.resolvedUrl.ifBlank { fallbackUrl },
+                    isLoading = true,
+                    isLoadingChapterPages = false,
+                    errorMessage = null,
+                    isCloudflareError = false,
+                    challengeUrl = null,
+                    chapterPagesError = null,
+                    isChapterPagesCloudflare = false,
+                )
+            }
+
+            if (plugin == null) {
+                internal.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Plugin '$pluginId' is no longer installed.",
+                    )
+                }
+                return@launch
+            }
+
+            val result = browseService.fetchNovelDetails(pluginId, novelPath)
+            result.onSuccess { loaded ->
+                val initialChapters = deduplicateChapters(emptyList(), loaded.novel.chapters)
+                val totalPages = loaded.novel.totalPages ?: 0
+                val needsMorePages = loaded.hasParsePage && (
+                    (totalPages > 1) ||
+                        (initialChapters.isEmpty() && totalPages >= 1)
+                    )
+                val startPage = if (initialChapters.isEmpty()) 1 else 2
+                val initialSelected = ChapterRangeSelector.selectAll(initialChapters.size)
+
+                internal.update {
+                    it.copy(
+                        plugin = loaded.plugin,
+                        novel = loaded.novel,
+                        resolvedUrl = loaded.resolvedUrl,
+                        chapters = initialChapters,
+                        selectedIndices = initialSelected,
+                        userEditedSelection = false,
+                        rangeStartInput = if (initialChapters.isNotEmpty()) "1" else "",
+                        rangeEndInput = if (initialChapters.isNotEmpty()) initialChapters.size.toString() else "",
+                        rangeError = null,
+                        isLoading = false,
+                        loadedChapterPages = if (initialChapters.isNotEmpty() && totalPages > 1) 1 else 0,
+                        totalChapterPages = if (needsMorePages) totalPages else 0,
+                        nextPageToLoad = startPage,
+                        errorMessage = null,
+                        isCloudflareError = false,
+                    )
+                }
+
+                if (needsMorePages && startPage <= totalPages) {
+                    loadRemainingChapterPages(startPage, totalPages)
+                }
+            }.onFailure { err ->
+                val runtimeErr = err as? PluginRuntimeException
+                val isCf = runtimeErr?.isCloudflareChallenge == true
+                val cfUrl = runtimeErr?.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+                internal.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Failed to load novel details.",
+                        isCloudflareError = isCf,
+                        challengeUrl = if (isCf) cfUrl else null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryRemainingChapterPages() {
+        val state = internal.value
+        if (state.totalChapterPages <= 0 || state.nextPageToLoad > state.totalChapterPages) return
+        loadRemainingChapterPages(state.nextPageToLoad, state.totalChapterPages)
+    }
+
+    fun cancelChapterPageLoading() {
+        pagesJob?.cancel()
+        internal.update { it.copy(isLoadingChapterPages = false) }
+    }
+
+    private fun loadRemainingChapterPages(startPage: Int, totalPages: Int) {
+        pagesJob?.cancel()
+        pagesJob = viewModelScope.launch {
+            internal.update {
+                it.copy(
+                    isLoadingChapterPages = true,
+                    chapterPagesError = null,
+                    isChapterPagesCloudflare = false,
+                    chapterPagesChallengeUrl = null,
+                )
+            }
+
+            val result = browseService.fetchChapterPages(
+                pluginId = pluginId,
+                novelPath = novelPath,
+                startPage = startPage,
+                totalPages = totalPages,
+            ) { page, pageChapters ->
+                internal.update { current ->
+                    val merged = deduplicateChapters(current.chapters, pageChapters)
+                    val updatedSelection = if (current.userEditedSelection) {
+                        current.selectedIndices
+                    } else {
+                        ChapterRangeSelector.selectAll(merged.size)
+                    }
+                    current.copy(
+                        chapters = merged,
+                        selectedIndices = updatedSelection,
+                        rangeStartInput = if (!current.userEditedSelection && merged.isNotEmpty()) "1" else current.rangeStartInput,
+                        rangeEndInput = if (!current.userEditedSelection && merged.isNotEmpty()) merged.size.toString() else current.rangeEndInput,
+                        loadedChapterPages = page,
+                        nextPageToLoad = page + 1,
+                    )
+                }
+            }
+
+            result.onSuccess {
+                internal.update { it.copy(isLoadingChapterPages = false) }
+            }.onFailure { err ->
+                val runtimeErr = err as? PluginRuntimeException
+                val isCf = runtimeErr?.isCloudflareChallenge == true
+                val cfUrl = runtimeErr?.url?.takeIf { it.isNotBlank() } ?: internal.value.resolvedUrl
+                internal.update {
+                    it.copy(
+                        isLoadingChapterPages = false,
+                        chapterPagesError = err.message ?: "Failed while loading chapter pages.",
+                        isChapterPagesCloudflare = isCf,
+                        chapterPagesChallengeUrl = if (isCf) cfUrl else null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleChapter(index: Int) {
+        internal.update { state ->
+            if (index !in state.chapters.indices) return@update state
+            val updated = if (index in state.selectedIndices) {
+                state.selectedIndices - index
+            } else {
+                state.selectedIndices + index
+            }
+            state.copy(
+                selectedIndices = updated,
+                userEditedSelection = true,
+                rangeError = null,
+            )
+        }
+    }
+
+    fun selectAllChapters() {
+        internal.update { state ->
+            val total = state.chapters.size
+            state.copy(
+                selectedIndices = ChapterRangeSelector.selectAll(total),
+                userEditedSelection = true,
+                rangeStartInput = if (total > 0) "1" else "",
+                rangeEndInput = if (total > 0) total.toString() else "",
+                rangeError = null,
+            )
+        }
+    }
+
+    fun clearSelection() {
+        internal.update {
+            it.copy(
+                selectedIndices = emptySet(),
+                userEditedSelection = true,
+                rangeError = null,
+            )
+        }
+    }
+
+    fun selectFirst(count: Int) {
+        internal.update { state ->
+            val total = state.chapters.size
+            val end = count.coerceAtMost(total)
+            state.copy(
+                selectedIndices = ChapterRangeSelector.selectFirst(total, count),
+                userEditedSelection = true,
+                rangeStartInput = if (total > 0) "1" else "",
+                rangeEndInput = if (total > 0) end.toString() else "",
+                rangeError = null,
+            )
+        }
+    }
+
+    fun selectLast(count: Int) {
+        internal.update { state ->
+            val total = state.chapters.size
+            val start = (total - count + 1).coerceAtLeast(1)
+            state.copy(
+                selectedIndices = ChapterRangeSelector.selectLast(total, count),
+                userEditedSelection = true,
+                rangeStartInput = if (total > 0) start.toString() else "",
+                rangeEndInput = if (total > 0) total.toString() else "",
+                rangeError = null,
+            )
+        }
+    }
+
+    fun onRangeStartChange(value: String) {
+        val digitsOnly = value.filter { it.isDigit() }
+        internal.update { it.copy(rangeStartInput = digitsOnly, rangeError = null) }
+    }
+
+    fun onRangeEndChange(value: String) {
+        val digitsOnly = value.filter { it.isDigit() }
+        internal.update { it.copy(rangeEndInput = digitsOnly, rangeError = null) }
+    }
+
+    fun applyNumericRange() {
+        val state = internal.value
+        val total = state.chapters.size
+        if (total <= 0) return
+
+        val start = state.rangeStartInput.toIntOrNull()
+        val end = state.rangeEndInput.toIntOrNull()
+        if (start == null || end == null) {
+            internal.update { it.copy(rangeError = "Enter both start and end chapter numbers.") }
+            return
+        }
+        if (start !in 1..total || end !in 1..total) {
+            internal.update { it.copy(rangeError = "Chapter numbers must be between 1 and $total.") }
+            return
+        }
+        val low = minOf(start, end)
+        val high = maxOf(start, end)
+        internal.update {
+            it.copy(
+                selectedIndices = ChapterRangeSelector.selectRange(total, low, high),
+                userEditedSelection = true,
+                rangeStartInput = low.toString(),
+                rangeEndInput = high.toString(),
+                rangeError = null,
+            )
+        }
+    }
+
+    fun applyRangeExpression(expression: String): String? {
+        val total = internal.value.chapters.size
+        val result = ChapterRangeSelector.parseRangeExpression(expression, total)
+        return result.fold(
+            onSuccess = { selected ->
+                val sorted = selected.sorted()
+                internal.update {
+                    it.copy(
+                        selectedIndices = selected,
+                        userEditedSelection = true,
+                        rangeStartInput = sorted.firstOrNull()?.plus(1)?.toString().orEmpty(),
+                        rangeEndInput = sorted.lastOrNull()?.plus(1)?.toString().orEmpty(),
+                        rangeError = null,
+                    )
+                }
+                null
+            },
+            onFailure = { err -> err.message ?: "Invalid chapter range." },
+        )
+    }
+
+    fun onChapterFilterChange(query: String) {
+        internal.update { it.copy(chapterFilterQuery = query) }
+    }
+
+    fun toggleSortOrder() {
+        internal.update { it.copy(sortAscending = !it.sortAscending) }
+    }
+
+    fun openWebViewForNovel() {
+        val candidate = internal.value.challengeUrl
+            ?: internal.value.resolvedUrl.takeIf { it.isNotBlank() }
+            ?: internal.value.plugin?.site
+            ?: return
+        openWebViewInternal(candidate, WebViewRetryTarget.NOVEL_DETAILS)
+    }
+
+    fun openWebViewForChapterPages() {
+        val candidate = internal.value.chapterPagesChallengeUrl
+            ?: internal.value.resolvedUrl.takeIf { it.isNotBlank() }
+            ?: internal.value.plugin?.site
+            ?: return
+        openWebViewInternal(candidate, WebViewRetryTarget.CHAPTER_PAGES)
+    }
+
+    private fun openWebViewInternal(rawUrl: String, target: WebViewRetryTarget) {
+        val safeUrl = NovelUrlMatcher.normalizeInputUrl(rawUrl)?.toString()
+        if (safeUrl == null) {
+            internal.update { it.copy(snackbarMessage = "No valid URL available for WebView.") }
+            return
+        }
+        internal.update {
+            it.copy(
+                webViewUrl = safeUrl,
+                webViewRetryTarget = target,
+            )
+        }
+    }
+
+    fun dismissWebView() {
+        internal.update { it.copy(webViewUrl = null, webViewRetryTarget = WebViewRetryTarget.NONE) }
+    }
+
+    fun onWebViewCookiesApplied() {
+        val target = internal.value.webViewRetryTarget
+        internal.update {
+            it.copy(
+                webViewUrl = null,
+                webViewRetryTarget = WebViewRetryTarget.NONE,
+                snackbarMessage = "Cookies synced from WebView.",
+            )
+        }
+        when (target) {
+            WebViewRetryTarget.NOVEL_DETAILS -> {
+                if (internal.value.errorMessage != null || internal.value.novel == null) {
+                    loadNovel()
+                }
+            }
+            WebViewRetryTarget.CHAPTER_PAGES -> retryRemainingChapterPages()
+            WebViewRetryTarget.NONE -> Unit
+        }
+    }
+
+    fun confirmDownloadSelection() {
+        val state = uiState.value
+        if (state.selectedIndices.isEmpty()) return
+        internal.update {
+            it.copy(
+                snackbarMessage = "Selected ${state.selectedIndices.size} chapter(s) " +
+                    "(${state.suggestedFileName}). Background EPUB 3 download queue arrives in Phase 4.",
+            )
+        }
+    }
+
+    fun clearSnackbar() {
+        internal.update { it.copy(snackbarMessage = null) }
+    }
+
+    private fun deduplicateChapters(
+        existing: List<ChapterItem>,
+        incoming: List<ChapterItem>,
+    ): List<ChapterItem> {
+        if (incoming.isEmpty()) return existing
+        val seen = existing.mapTo(HashSet()) { chapterKey(it) }
+        val result = ArrayList<ChapterItem>(existing.size + incoming.size)
+        result.addAll(existing)
+        for (chapter in incoming) {
+            if (seen.add(chapterKey(chapter))) {
+                result.add(chapter)
+            }
+        }
+        return result
+    }
+
+    private fun chapterKey(chapter: ChapterItem): String =
+        chapter.path.trim().ifEmpty { "${chapter.name.trim()}#${chapter.chapterNumber}" }
+}

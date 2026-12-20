@@ -117,6 +117,7 @@ class LnReaderJsRuntime(
                     metadata = metadata,
                     quickJs = quickJs,
                     domBridge = domBridge,
+                    fetchBridge = fetchBridge,
                     json = json,
                     dispatcher = dispatcher,
                 )
@@ -224,6 +225,7 @@ class PluginSession internal constructor(
     val metadata: PluginMetadata,
     private val quickJs: QuickJs,
     private val domBridge: JsoupDomBridge,
+    private val fetchBridge: JsRuntimeFetchBridge,
     private val json: Json,
     private val dispatcher: CoroutineDispatcher,
 ) : AutoCloseable {
@@ -236,6 +238,7 @@ class PluginSession internal constructor(
     ): List<NovelItem> = invokeEnvelope(
         expression = "await __invokePopular($pageNo, ${options.showLatestNovels}, ${encodeNullable(options.filtersJson)})",
         timeoutMs = timeoutMs,
+        isEmptyResult = { it.isEmpty() },
     )
 
     suspend fun searchNovels(
@@ -245,6 +248,7 @@ class PluginSession internal constructor(
     ): List<NovelItem> = invokeEnvelope(
         expression = "await __invokeSearch(${json.encodeToString(searchTerm)}, $pageNo)",
         timeoutMs = timeoutMs,
+        isEmptyResult = { it.isEmpty() },
     )
 
     suspend fun parseNovel(
@@ -253,6 +257,7 @@ class PluginSession internal constructor(
     ): SourceNovel = invokeEnvelope(
         expression = "await __invokeParseNovel(${json.encodeToString(novelPath)})",
         timeoutMs = timeoutMs,
+        isEmptyResult = { it.name.isBlank() && it.chapters.isEmpty() },
     )
 
     suspend fun parsePage(
@@ -262,6 +267,7 @@ class PluginSession internal constructor(
     ): SourcePage = invokeEnvelope(
         expression = "await __invokeParsePage(${json.encodeToString(novelPath)}, ${json.encodeToString(page)})",
         timeoutMs = timeoutMs,
+        isEmptyResult = { it.chapters.isEmpty() },
     )
 
     suspend fun parseChapter(
@@ -270,6 +276,7 @@ class PluginSession internal constructor(
     ): String = invokeEnvelope(
         expression = "await __invokeParseChapter(${json.encodeToString(chapterPath)})",
         timeoutMs = timeoutMs,
+        isEmptyResult = { it.isBlank() },
     )
 
     suspend fun resolveUrl(
@@ -284,31 +291,65 @@ class PluginSession internal constructor(
     private suspend inline fun <reified T> invokeEnvelope(
         expression: String,
         timeoutMs: Long,
+        noinline isEmptyResult: ((T) -> Boolean)? = null,
     ): T = mutex.withLock {
         withContext(dispatcher) {
             withTimeout(timeoutMs) {
+                fetchBridge.clearLastChallenge()
                 try {
                     val raw = quickJs.evaluate<String>(expression, filename = "${metadata.id}-call.js")
                     val envelope = json.decodeFromString<JsEnvelope>(raw)
                     if (envelope.__error || !envelope.__ok) {
-                        throw PluginRuntimeException(
+                        val challenge = fetchBridge.consumeLastChallenge()
+                        val initial = PluginRuntimeException(
                             message = envelope.message ?: "Plugin execution failed",
                             code = envelope.code,
                             httpStatus = envelope.status,
-                            url = envelope.url,
+                            url = envelope.url ?: challenge?.url,
                         )
+                        if (!initial.isCloudflareChallenge && challenge != null) {
+                            throw PluginRuntimeException(
+                                message = "Cloudflare verification required (${challenge.reason}).",
+                                code = "Cloudflare",
+                                httpStatus = challenge.httpStatus,
+                                url = challenge.url,
+                                cause = initial,
+                            )
+                        }
+                        throw initial
                     }
                     val data = envelope.data
                         ?: throw PluginRuntimeException("Plugin returned empty payload.")
-                    json.decodeFromJsonElement<T>(data)
+                    val decoded = json.decodeFromJsonElement<T>(data)
+                    val challenge = fetchBridge.consumeLastChallenge()
+                    if (challenge != null && isEmptyResult?.invoke(decoded) == true) {
+                        throw PluginRuntimeException(
+                            message = "Cloudflare verification required (${challenge.reason}).",
+                            code = "Cloudflare",
+                            httpStatus = challenge.httpStatus,
+                            url = challenge.url,
+                        )
+                    }
+                    decoded
                 } catch (e: PluginRuntimeException) {
                     throw e
                 } catch (e: QuickJsException) {
+                    val challenge = fetchBridge.consumeLastChallenge()
+                    if (challenge != null) {
+                        throw PluginRuntimeException(
+                            message = "Cloudflare verification required (${challenge.reason}).",
+                            code = "Cloudflare",
+                            httpStatus = challenge.httpStatus,
+                            url = challenge.url,
+                            cause = e,
+                        )
+                    }
                     throw PluginRuntimeException(
                         message = e.message ?: "JavaScript execution error",
                         cause = e,
                     )
                 } finally {
+                    fetchBridge.clearLastChallenge()
                     // Release DOM documents parsed during this call to keep heap usage bounded.
                     domBridge.clear()
                 }

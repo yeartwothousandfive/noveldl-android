@@ -2,6 +2,7 @@ package com.noveldl.app.core.network
 
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,5 +45,18 @@ class PersistentCookieJarTest {
 
         assertTrue(jar.loadForRequest(urlA).isEmpty())
         assertEquals(1, jar.loadForRequest(urlB).size)
+    }
+
+    @Test
+    fun hasClearanceCookieAndCookieHeaderForUrlWork() {
+        val jar = PersistentCookieJar()
+        val url = "https://novel.example.com/book/1"
+        assertFalse(jar.hasClearanceCookie(url))
+        assertEquals("", jar.cookieHeaderForUrl(url))
+
+        jar.importCookieHeader(url, "session=ok; cf_clearance=token_123")
+        assertTrue(jar.hasClearanceCookie(url))
+        assertTrue(jar.cookieHeaderForUrl(url).contains("cf_clearance=token_123"))
+        assertTrue(jar.cookieHeaderForUrl(url).contains("session=ok"))
     }
 }
