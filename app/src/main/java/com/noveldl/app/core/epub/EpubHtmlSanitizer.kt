@@ -49,28 +49,6 @@ object EpubHtmlSanitizer {
         "template",
     )
 
-    private val BLOCK_TAGS = setOf(
-        "p",
-        "div",
-        "h1",
-        "h2",
-        "h3",
-        "h4",
-        "h5",
-        "h6",
-        "blockquote",
-        "ul",
-        "ol",
-        "li",
-        "table",
-        "pre",
-        "hr",
-        "figure",
-        "section",
-        "article",
-        "img",
-    )
-
     private val ALLOWED_TAGS = setOf(
         "p", "div", "span", "br", "hr",
         "h1", "h2", "h3", "h4", "h5", "h6",
@@ -170,13 +148,14 @@ object EpubHtmlSanitizer {
         val doc = Jsoup.parseBodyFragment(cleanInput, baseUrl)
         val body = doc.body()
 
-        // If the plugin returned plain text without HTML block tags, wrap lines into <p> blocks.
-        val hasBlockElements = body.allElements.any { el ->
-            el !== body && el.normalName() in BLOCK_TAGS
+        // If the plugin returned plain text with no recognized HTML elements (even if it contains
+        // literal angle brackets like `<System>`), wrap paragraphs into `<p>` blocks directly from
+        // the raw text so literal angle-bracketed words are preserved and XML-escaped.
+        val hasKnownHtmlElements = body.allElements.any { el ->
+            el !== body && (el.normalName() in ALLOWED_TAGS || el.normalName() in REMOVED_TAGS)
         }
-        if (!hasBlockElements && body.childrenSize() == 0) {
-            val plainText = body.wholeText()
-            val paragraphs = plainText
+        if (!hasKnownHtmlElements) {
+            val paragraphs = cleanInput
                 .split(Regex("\\r?\\n+"))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
