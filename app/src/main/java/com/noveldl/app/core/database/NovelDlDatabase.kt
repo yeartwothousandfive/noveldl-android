@@ -23,7 +23,7 @@ import com.noveldl.app.core.database.entity.PluginRepositoryEntity
         DownloadJobEntity::class,
         DownloadChapterEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class NovelDlDatabase : RoomDatabase() {
@@ -101,6 +101,14 @@ abstract class NovelDlDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_download_chapters_jobId_status` " +
                         "ON `download_chapters` (`jobId`, `status`)",
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `download_jobs` ADD COLUMN `parallelParts` INTEGER NOT NULL DEFAULT 3",
                 )
             }
         }

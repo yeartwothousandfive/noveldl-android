@@ -87,4 +87,7 @@ interface DownloadChapterDao {
 
     @Query("SELECT COUNT(*) FROM download_chapters WHERE jobId = :jobId AND status = :status")
     suspend fun countByStatus(jobId: Long, status: String): Int
+
+    @Query("SELECT COALESCE(MAX(orderIndex), -1) FROM download_chapters WHERE jobId = :jobId")
+    suspend fun getMaxOrderIndex(jobId: Long): Int
 }

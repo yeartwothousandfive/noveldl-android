@@ -19,6 +19,11 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Hilt WorkManager worker reflection
+-keepclassmembers class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+
 # QuickJS JNI bridge & plugin runtime bindings
 -keep class com.dokar.quickjs.** { *; }
 

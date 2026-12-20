@@ -59,6 +59,10 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { appPreferences.setRequestDelayMs(delayMs) }
     }
 
+    fun setParallelConnections(connections: Int) {
+        viewModelScope.launch { appPreferences.setParallelConnections(connections) }
+    }
+
     fun setIncludeChapterImages(enabled: Boolean) {
         viewModelScope.launch { appPreferences.setIncludeChapterImages(enabled) }
     }

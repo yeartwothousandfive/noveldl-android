@@ -1,0 +1,126 @@
+name: Android Signed Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Release version without leading v (e.g. 1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify & Publish Signed Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout full git history for changelog generation
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Verify signing secrets are configured
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing Android signing secrets. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in repository Secrets."
+            exit 1
+          fi
+
+      - name: Compute deterministic semantic versionName and monotonic versionCode
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ github.event.inputs.version_name }}"
+          else
+            RAW="${GITHUB_REF_NAME#v}"
+          fi
+          if ! [[ "$RAW" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Invalid semantic version '$RAW'. Expected MAJOR.MINOR.PATCH (e.g. 1.0.0)."
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          echo "name=$RAW" >> "$GITHUB_OUTPUT"
+          echo "tag=v$RAW" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "Release versionName=$RAW versionCode=$CODE"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore into ephemeral runner temp
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/noveldl-release.p12"
+          chmod 600 "$RUNNER_TEMP/noveldl-release.p12"
+
+      - name: Run Release Unit Tests & Assemble Signed Release APKs (R8)
+        env:
+          APP_VERSION_NAME: ${{ steps.version.outputs.name }}
+          APP_VERSION_CODE: ${{ steps.version.outputs.code }}
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/noveldl-release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew testReleaseUnitTest assembleRelease --stacktrace
+
+      - name: Verify APK signatures, generate checksums & release changelog
+        run: |
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          mkdir -p release-dist
+          for ABI in arm64-v8a armeabi-v7a; do
+            APK_SRC="app/build/outputs/apk/release/app-${ABI}-release.apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::Expected signed APK not found at $APK_SRC"
+              exit 1
+            fi
+            "$APKSIGNER" verify --verbose --print-certs "$APK_SRC"
+            APK_NAME="NovelDL-v${{ steps.version.outputs.name }}-${ABI}.apk"
+            cp "$APK_SRC" "release-dist/${APK_NAME}"
+          done
+          (cd release-dist && sha256sum NovelDL-v*.apk > SHA256SUMS.txt)
+          chmod +x scripts/generate-release-notes.sh
+          ./scripts/generate-release-notes.sh \
+            "${{ steps.version.outputs.name }}" \
+            "${{ steps.version.outputs.code }}" \
+            "release-dist/SHA256SUMS.txt" \
+            "release-dist/RELEASE_NOTES.md"
+          cat release-dist/RELEASE_NOTES.md
+
+      - name: Shred temporary keystore file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/noveldl-release.p12"
+
+      - name: Publish GitHub Release with Categorized Changelog & Signed APKs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: NovelDL ${{ steps.version.outputs.tag }}
+          body_path: release-dist/RELEASE_NOTES.md
+          files: |
+            release-dist/NovelDL-v${{ steps.version.outputs.name }}-arm64-v8a.apk
+            release-dist/NovelDL-v${{ steps.version.outputs.name }}-armeabi-v7a.apk
+            release-dist/SHA256SUMS.txt

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -33,9 +35,11 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SaveAs
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -61,6 +65,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,9 +74,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noveldl.app.core.database.entity.DownloadJobStatus
 import com.noveldl.app.core.database.entity.ExportedEpubRecord
+import com.noveldl.app.core.download.JobLiveProgress
+import com.noveldl.app.core.download.PartLaneState
 import com.noveldl.app.core.epub.EpubExportManager
 import com.noveldl.app.ui.components.NovelCoverThumbnail
 import com.noveldl.app.ui.webview.CloudflareWebViewDialog
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,6 +159,7 @@ fun QueueScreen(
                         onPause = { viewModel.pauseJob(item.entity.id) },
                         onResume = { viewModel.resumeJob(item.entity.id) },
                         onCancel = { viewModel.cancelJob(item.entity.id) },
+                        onCheckUpdates = { viewModel.checkForUpdates(item.entity) },
                         onRequestDelete = {
                             deleteExportedFilesToo = false
                             jobPendingDeletion = item
@@ -193,6 +202,59 @@ fun QueueScreen(
                 }
             }
         }
+    }
+
+    state.pendingUpdatePrompt?.let { check ->
+        val firstNew = check.newChapters.firstOrNull()?.chapter?.name?.ifBlank {
+            "Chapter ${check.newChapters.first().sourceChapterIndex}"
+        }.orEmpty()
+        val lastNew = check.newChapters.lastOrNull()?.chapter?.name?.ifBlank {
+            "Chapter ${check.newChapters.last().sourceChapterIndex}"
+        }.orEmpty()
+        val rangePreview = if (check.newChapters.size == 1) {
+            firstNew
+        } else {
+            "$firstNew \u2192 $lastNew"
+        }
+
+        AlertDialog(
+            onDismissRequest = viewModel::dismissUpdatePrompt,
+            title = { Text("${check.newChapters.size} New Chapter(s) Available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = check.job.novelTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = rangePreview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "Append to this download to rebuild the complete EPUB (reusing cached chapters), " +
+                            "or export only the newly released chapters as a separate EPUB.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::applyUpdateAppendAndRebuild) {
+                    Text("Update Full EPUB")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = viewModel::dismissUpdatePrompt) {
+                        Text("Cancel")
+                    }
+                    FilledTonalButton(onClick = viewModel::applyUpdateAsSeparateEpub) {
+                        Text("New Only")
+                    }
+                }
+            },
+        )
     }
 
     if (showClearFinishedDialog) {
@@ -300,7 +362,7 @@ private fun EmptyQueueState(modifier: Modifier = Modifier) {
         )
         Text(
             text = "Open any novel from Browse, pick your chapter range, and queue an EPUB 3 export. " +
-                "Progress, pause/resume controls, and ready EPUB files appear here.",
+                "Multi-part progress, pause/resume controls, and ready EPUB files appear here.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -316,6 +378,7 @@ private fun DownloadJobCard(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onCancel: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onRequestDelete: () -> Unit,
     onVerifyCloudflare: () -> Unit,
     onShareRecord: (ExportedEpubRecord) -> Unit,
@@ -324,6 +387,7 @@ private fun DownloadJobCard(
 ) {
     val job = item.entity
     val status = item.status
+    val liveProgress = item.liveProgress
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -363,14 +427,20 @@ private fun DownloadJobCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         StatusBadge(
                             status = status,
                             isCloudflare = job.isCloudflareBlocked,
                         )
+                        if (job.parallelParts > 1 && status.isActive) {
+                            MultiPartSpeedBadge(
+                                parts = liveProgress?.parallelParts ?: job.parallelParts,
+                                chaptersPerSecond = liveProgress?.chaptersPerSecond ?: 0.0,
+                            )
+                        }
                         val countLabel = buildString {
                             append("${job.completedChapters}/${job.totalChapters} ch")
                             if (job.failedChapters > 0) {
@@ -381,6 +451,7 @@ private fun DownloadJobCard(
                             text = countLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
                     }
                 }
@@ -400,14 +471,19 @@ private fun DownloadJobCard(
                 }
             }
 
-            // Progress bar & current chapter status for active or paused jobs
+            // Progress bar(s) & current chapter status for active or paused jobs
             if (status == DownloadJobStatus.RUNNING ||
                 status == DownloadJobStatus.QUEUED ||
                 status == DownloadJobStatus.PACKAGING ||
                 status == DownloadJobStatus.PAUSED
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (status == DownloadJobStatus.PACKAGING ||
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (status == DownloadJobStatus.RUNNING &&
+                        liveProgress != null &&
+                        liveProgress.parts.size > 1
+                    ) {
+                        MultiPartSegmentedProgress(liveProgress = liveProgress)
+                    } else if (status == DownloadJobStatus.PACKAGING ||
                         (status == DownloadJobStatus.QUEUED && job.completedChapters == 0)
                     ) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -424,6 +500,8 @@ private fun DownloadJobCard(
                         status == DownloadJobStatus.PAUSED && job.isCloudflareBlocked ->
                             "Paused — Cloudflare verification needed"
                         status == DownloadJobStatus.PAUSED -> "Paused (progress cached on disk)"
+                        liveProgress?.cooldownActive == true ->
+                            "Rate-limit detected — cooling down briefly..."
                         !job.currentChapterTitle.isNullOrBlank() ->
                             "Fetching: ${job.currentChapterTitle}"
                         else -> "Downloading chapters..."
@@ -495,105 +573,192 @@ private fun DownloadJobCard(
             }
 
             // Job control actions
-            val showControlRow = status != DownloadJobStatus.COMPLETED || job.failedChapters > 0
-            if (showControlRow) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    when (status) {
-                        DownloadJobStatus.RUNNING,
-                        DownloadJobStatus.QUEUED,
-                        -> {
-                            FilledTonalButton(onClick = onPause) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (status) {
+                    DownloadJobStatus.RUNNING,
+                    DownloadJobStatus.QUEUED,
+                    -> {
+                        FilledTonalButton(onClick = onPause) {
+                            Icon(
+                                imageVector = Icons.Rounded.Pause,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pause")
+                        }
+                        OutlinedButton(onClick = onCancel) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cancel,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Cancel")
+                        }
+                    }
+
+                    DownloadJobStatus.PACKAGING -> {
+                        OutlinedButton(onClick = onCancel) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cancel,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Cancel")
+                        }
+                    }
+
+                    DownloadJobStatus.PAUSED -> {
+                        if (job.isCloudflareBlocked) {
+                            Button(onClick = onVerifyCloudflare) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Pause,
+                                    imageVector = Icons.Rounded.Public,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Pause")
-                            }
-                            OutlinedButton(onClick = onCancel) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Cancel,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Cancel")
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verify in WebView")
                             }
                         }
+                        FilledTonalButton(onClick = onResume) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Resume")
+                        }
+                        OutlinedButton(onClick = onCancel) {
+                            Text("Cancel")
+                        }
+                    }
 
-                        DownloadJobStatus.PACKAGING -> {
-                            OutlinedButton(onClick = onCancel) {
+                    DownloadJobStatus.FAILED,
+                    DownloadJobStatus.CANCELLED,
+                    -> {
+                        Button(onClick = onResume) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (status == DownloadJobStatus.FAILED) "Retry" else "Resume")
+                        }
+                    }
+
+                    DownloadJobStatus.COMPLETED -> {
+                        OutlinedButton(
+                            onClick = onCheckUpdates,
+                            enabled = !item.isCheckingUpdates,
+                        ) {
+                            if (item.isCheckingUpdates) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.Cancel,
+                                    imageVector = Icons.Rounded.Update,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Cancel")
                             }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (item.isCheckingUpdates) "Checking..." else "Check updates")
                         }
-
-                        DownloadJobStatus.PAUSED -> {
-                            if (job.isCloudflareBlocked) {
-                                Button(onClick = onVerifyCloudflare) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Public,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Verify in WebView")
-                                }
-                            }
-                            FilledTonalButton(onClick = onResume) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Resume")
-                            }
-                            OutlinedButton(onClick = onCancel) {
-                                Text("Cancel")
-                            }
-                        }
-
-                        DownloadJobStatus.FAILED,
-                        DownloadJobStatus.CANCELLED,
-                        -> {
-                            Button(onClick = onResume) {
+                        if (job.failedChapters > 0) {
+                            OutlinedButton(onClick = onResume) {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (status == DownloadJobStatus.FAILED) "Retry" else "Resume")
-                            }
-                        }
-
-                        DownloadJobStatus.COMPLETED -> {
-                            if (job.failedChapters > 0) {
-                                OutlinedButton(onClick = onResume) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Retry ${job.failedChapters} skipped")
-                                }
+                                Text("Retry ${job.failedChapters} skipped")
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MultiPartSpeedBadge(
+    parts: Int,
+    chaptersPerSecond: Double,
+) {
+    val label = if (chaptersPerSecond >= 0.1) {
+        String.format(Locale.US, "%dx · %.1f ch/s", parts, chaptersPerSecond)
+    } else {
+        "${parts}x parts"
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bolt,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(12.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MultiPartSegmentedProgress(liveProgress: JobLiveProgress) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            liveProgress.parts.forEach { lane ->
+                val barColor = when (lane.state) {
+                    PartLaneState.COMPLETED -> MaterialTheme.colorScheme.primary
+                    PartLaneState.COOLDOWN -> MaterialTheme.colorScheme.tertiary
+                    PartLaneState.ERROR -> MaterialTheme.colorScheme.error
+                    PartLaneState.ACTIVE -> MaterialTheme.colorScheme.primary
+                }
+                LinearProgressIndicator(
+                    progress = { lane.fraction },
+                    color = barColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                )
+            }
+        }
+        val summaryLine = liveProgress.parts.joinToString(" · ") { lane ->
+            "P${lane.partIndex + 1} ${lane.completed}/${lane.total}"
+        }
+        Text(
+            text = summaryLine,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

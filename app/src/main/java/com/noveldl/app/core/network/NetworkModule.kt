@@ -9,6 +9,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -53,6 +54,12 @@ object NetworkModule {
         userAgentProvider: UserAgentProvider,
         appLogger: AppLogger,
     ): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 8
+            },
+        )
         .cookieJar(cookieJar)
         .addInterceptor(UserAgentInterceptor(userAgentProvider))
         .addInterceptor { chain ->

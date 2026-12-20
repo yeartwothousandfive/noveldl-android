@@ -16,14 +16,22 @@ class ChapterCacheStorage(
 ) {
     private val cacheRoot: File = File(baseFilesDir, CACHE_ROOT_DIR)
 
+    fun ensureJobDir(jobId: Long) {
+        require(jobId > 0) { "Invalid jobId: $jobId" }
+        val jobDir = resolveJobDir(jobId)
+        synchronized(this) {
+            if (!jobDir.exists() && !jobDir.mkdirs()) {
+                throw IOException("Failed to create chapter cache directory: ${jobDir.absolutePath}")
+            }
+        }
+    }
+
     fun writeChapter(jobId: Long, orderIndex: Int, html: String): String {
         require(jobId > 0) { "Invalid jobId: $jobId" }
         require(orderIndex >= 0) { "Invalid orderIndex: $orderIndex" }
 
+        ensureJobDir(jobId)
         val jobDir = resolveJobDir(jobId)
-        if (!jobDir.exists() && !jobDir.mkdirs()) {
-            throw IOException("Failed to create chapter cache directory: ${jobDir.absolutePath}")
-        }
 
         val fileName = chapterFileName(orderIndex)
         val target = File(jobDir, fileName)

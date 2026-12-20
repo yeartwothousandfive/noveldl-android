@@ -27,7 +27,10 @@ object DatabaseModule {
         NovelDlDatabase::class.java,
         NovelDlDatabase.DATABASE_NAME,
     )
-        .addMigrations(NovelDlDatabase.MIGRATION_1_2)
+        .addMigrations(
+            NovelDlDatabase.MIGRATION_1_2,
+            NovelDlDatabase.MIGRATION_2_3,
+        )
         .build()
 
     @Provides

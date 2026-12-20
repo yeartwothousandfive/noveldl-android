@@ -24,21 +24,31 @@ import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import com.noveldl.app.core.plugin.runtime.PluginSession
+import com.noveldl.app.core.preferences.UserSettings
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Resilient foreground [CoroutineWorker] that drains queued novel download jobs sequentially,
- * reusing a single QuickJS session per job, caching every fetched chapter on disk, pausing
- * gracefully on Cloudflare challenges for WebView cookie recovery, and packaging clean EPUB 3
+ * splitting each job's pending chapters into up to `N` concurrent VidMate-style download parts
+ * (with work-stealing tail finish), caching every chapter on disk, pausing cleanly across all
+ * lanes on Cloudflare challenges, applying adaptive 429 cooldowns, and packaging clean EPUB 3
  * volume(s) exported to `filesDir/exports/` and `Downloads/NovelDL/`.
  */
 @HiltWorker
@@ -54,6 +64,7 @@ class NovelDownloadWorker @AssistedInject constructor(
     private val imageFetcher: EpubImageFetcher,
     private val exportManager: EpubExportManager,
     private val notificationHelper: DownloadNotificationHelper,
+    private val progressTracker: DownloadProgressTracker,
     private val json: Json,
     private val logger: AppLogger,
 ) : CoroutineWorker(appContext, workerParams) {
@@ -67,8 +78,11 @@ class NovelDownloadWorker @AssistedInject constructor(
             try {
                 processJob(nextJob)
             } catch (e: CancellationException) {
+                progressTracker.clearJob(nextJob.id)
                 requeueIfStillActive(nextJob.id)
                 throw e
+            } finally {
+                progressTracker.clearJob(nextJob.id)
             }
         }
 
@@ -80,9 +94,11 @@ class NovelDownloadWorker @AssistedInject constructor(
 
     private suspend fun processJob(initialJob: DownloadJobEntity) {
         val jobId = initialJob.id
+        val clampedParts = UserSettings.clampParallelConnections(initialJob.parallelParts)
         logger.i(
             "Download",
-            "Starting job #$jobId '${initialJob.novelTitle}' (${initialJob.completedChapters}/${initialJob.totalChapters} cached)",
+            "Starting job #$jobId '${initialJob.novelTitle}' " +
+                "(${initialJob.completedChapters}/${initialJob.totalChapters} cached, ${clampedParts}x parts)",
         )
         jobDao.updateStatus(
             id = jobId,
@@ -143,11 +159,12 @@ class NovelDownloadWorker @AssistedInject constructor(
         )
 
         if (pendingChapters.isNotEmpty()) {
-            val crawlOutcome = crawlPendingChapters(
+            val crawlOutcome = crawlPendingChaptersMultiPart(
                 job = initialJob,
                 pluginScript = pluginScript,
                 pendingChapters = pendingChapters,
                 initialCompleted = completedCount,
+                requestedParts = clampedParts,
             )
             when (crawlOutcome) {
                 CrawlOutcome.Interrupted -> return
@@ -184,178 +201,331 @@ class NovelDownloadWorker @AssistedInject constructor(
         )
     }
 
-    private suspend fun crawlPendingChapters(
+    /**
+     * Splits [pendingChapters] into up to [requestedParts] balanced contiguous segments and
+     * runs one concurrent coroutine lane (with its own QuickJS [PluginSession]) per segment.
+     * Lanes work-steal remaining chapters from the largest sibling segment once their own finishes.
+     */
+    private suspend fun crawlPendingChaptersMultiPart(
         job: DownloadJobEntity,
         pluginScript: String,
         pendingChapters: List<DownloadChapterEntity>,
         initialCompleted: Int,
+        requestedParts: Int,
     ): CrawlOutcome {
-        var completedCount = initialCompleted
-        var failedCount = 0
-        var consecutiveFailures = 0
-        var session: PluginSession? = null
+        chapterCacheStorage.ensureJobDir(job.id)
+        val plannedParts = DownloadPartPlanner.planParts(
+            items = pendingChapters,
+            requestedParts = requestedParts,
+            chapterNumberSelector = { it.sourceChapterIndex },
+        )
+        progressTracker.startJob(job.id, plannedParts)
 
-        try {
-            for ((index, chapter) in pendingChapters.withIndex()) {
-                if (isStopped) {
-                    requeueIfStillActive(job.id)
-                    return CrawlOutcome.Interrupted
+        val queueMutex = Mutex()
+        val partQueues = Array(plannedParts.size) { idx ->
+            ArrayDeque<DownloadChapterEntity>(plannedParts[idx].items)
+        }
+
+        val completedCounter = AtomicInteger(initialCompleted)
+        val failedCounter = AtomicInteger(0)
+        val consecutiveFailures = AtomicInteger(0)
+        val haltSignal = AtomicReference<PoolHaltReason?>(null)
+        val globalCooldownUntilMs = AtomicLong(0L)
+
+        val progressMutex = Mutex()
+        val lastProgressEmitMs = AtomicLong(0L)
+
+        suspend fun claimNextChapter(preferredPartIndex: Int): ClaimedChapter? =
+            queueMutex.withLock {
+                val own = partQueues[preferredPartIndex]
+                if (own.isNotEmpty()) {
+                    return@withLock ClaimedChapter(
+                        ownerPartIndex = preferredPartIndex,
+                        chapter = own.removeFirst(),
+                    )
                 }
-
-                val currentJob = jobDao.getById(job.id) ?: return CrawlOutcome.Interrupted
-                val currentStatus = currentJob.parsedStatus
-                if (currentStatus == DownloadJobStatus.PAUSED ||
-                    currentStatus == DownloadJobStatus.CANCELLED
-                ) {
-                    return CrawlOutcome.Interrupted
+                // Work-steal from the tail of the largest non-empty sibling segment.
+                var donorIndex = -1
+                var maxRemaining = 0
+                for (i in partQueues.indices) {
+                    val sz = partQueues[i].size
+                    if (sz > maxRemaining) {
+                        maxRemaining = sz
+                        donorIndex = i
+                    }
                 }
+                if (donorIndex >= 0 && maxRemaining > 0) {
+                    ClaimedChapter(
+                        ownerPartIndex = donorIndex,
+                        chapter = partQueues[donorIndex].removeLast(),
+                    )
+                } else {
+                    null
+                }
+            }
 
+        suspend fun emitProgressThrottled(chapterTitle: String, force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (!force && now - lastProgressEmitMs.get() < PROGRESS_EMIT_INTERVAL_MS) return
+            progressMutex.withLock {
+                val refreshedNow = System.currentTimeMillis()
+                if (!force && refreshedNow - lastProgressEmitMs.get() < PROGRESS_EMIT_INTERVAL_MS) {
+                    return
+                }
+                lastProgressEmitMs.set(refreshedNow)
+                val done = completedCounter.get()
+                val failed = failedCounter.get()
                 jobDao.updateProgress(
                     id = job.id,
-                    completedChapters = completedCount,
-                    failedChapters = failedCount,
-                    currentChapterTitle = chapter.chapterName,
-                    updatedAt = System.currentTimeMillis(),
+                    completedChapters = done,
+                    failedChapters = failed,
+                    currentChapterTitle = chapterTitle,
+                    updatedAt = refreshedNow,
                 )
+                val partSuffix = if (plannedParts.size > 1) " (${plannedParts.size} parts)" else ""
                 safeSetForeground(
                     novelTitle = job.novelTitle,
-                    statusText = "Ch. ${completedCount + 1}/${job.totalChapters}: ${chapter.chapterName}",
-                    completed = completedCount,
+                    statusText = "Ch. $done/${job.totalChapters}$partSuffix · $chapterTitle",
+                    completed = done,
                     total = job.totalChapters,
                     indeterminate = false,
                 )
-
-                var fetchedHtml: String? = null
-                var lastError: Throwable? = null
-                var attemptsUsed = 0
-
-                for (attempt in 1..MAX_CHAPTER_ATTEMPTS) {
-                    attemptsUsed = attempt
-                    if (isStopped) {
-                        requeueIfStillActive(job.id)
-                        return CrawlOutcome.Interrupted
-                    }
-
-                    try {
-                        val activeSession = session ?: jsRuntime.openSession(
-                            pluginId = job.pluginId,
-                            scriptCode = pluginScript,
-                        ).also { session = it }
-
-                        val rawHtml = activeSession.parseChapter(chapter.chapterPath)
-                        if (rawHtml.isBlank()) {
-                            throw IOException("Plugin returned empty chapter content.")
-                        }
-                        fetchedHtml = rawHtml
-                        break
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: PluginRuntimeException) {
-                        if (e.isCloudflareChallenge) {
-                            val cfUrl = e.url?.takeIf { it.isNotBlank() }
-                                ?: NovelUrlMatcher.resolveHttpUrl(chapter.chapterPath, job.pluginSite)
-                                ?: job.novelUrl
-                            logger.w(
-                                "Download",
-                                "Job #${job.id} paused for Cloudflare at '${chapter.chapterName}' ($cfUrl)",
-                            )
-                            jobDao.updateStatus(
-                                id = job.id,
-                                status = DownloadJobStatus.PAUSED.name,
-                                errorMessage = "Cloudflare verification required at \"${chapter.chapterName}\". " +
-                                    "Verify in WebView to resume.",
-                                isCloudflareBlocked = true,
-                                challengeUrl = cfUrl,
-                                updatedAt = System.currentTimeMillis(),
-                            )
-                            notificationHelper.notifyCloudflarePaused(job.id, job.novelTitle)
-                            return CrawlOutcome.Interrupted
-                        }
-                        lastError = e
-                        // Reset JS session on runtime errors in case isolate state degraded.
-                        runCatching { session?.close() }
-                        session = null
-                    } catch (t: Throwable) {
-                        lastError = t
-                    }
-
-                    if (attempt < MAX_CHAPTER_ATTEMPTS) {
-                        delay(RETRY_BASE_DELAY_MS * attempt)
-                        val refreshed = jobDao.getById(job.id)
-                        if (refreshed == null ||
-                            refreshed.parsedStatus == DownloadJobStatus.PAUSED ||
-                            refreshed.parsedStatus == DownloadJobStatus.CANCELLED
-                        ) {
-                            return CrawlOutcome.Interrupted
-                        }
-                    }
-                }
-
-                if (fetchedHtml != null) {
-                    val cachedPath = chapterCacheStorage.writeChapter(
-                        jobId = job.id,
-                        orderIndex = chapter.orderIndex,
-                        html = fetchedHtml,
-                    )
-                    chapterDao.markDownloaded(
-                        id = chapter.id,
-                        cachedHtmlPath = cachedPath,
-                        downloadedAt = System.currentTimeMillis(),
-                    )
-                    completedCount++
-                    consecutiveFailures = 0
-                } else {
-                    val reason = lastError?.message ?: "Failed to fetch chapter."
-                    logger.w(
-                        "Download",
-                        "Job #${job.id} chapter '${chapter.chapterName}' failed after $attemptsUsed attempt(s): $reason",
-                    )
-                    chapterDao.markFailed(
-                        id = chapter.id,
-                        attemptCount = chapter.attemptCount + attemptsUsed,
-                        errorMessage = reason,
-                    )
-                    failedCount++
-                    consecutiveFailures++
-
-                    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-                        jobDao.updateProgress(
-                            id = job.id,
-                            completedChapters = completedCount,
-                            failedChapters = failedCount,
-                            currentChapterTitle = null,
-                            updatedAt = System.currentTimeMillis(),
-                        )
-                        failJob(
-                            job = job,
-                            message = "Stopped after $MAX_CONSECUTIVE_FAILURES consecutive errors. " +
-                                "Last error: $reason. Downloaded chapters are cached—tap Retry to continue.",
-                        )
-                        return CrawlOutcome.Interrupted
-                    }
-                }
-
-                jobDao.updateProgress(
-                    id = job.id,
-                    completedChapters = completedCount,
-                    failedChapters = failedCount,
-                    currentChapterTitle = chapter.chapterName,
-                    updatedAt = System.currentTimeMillis(),
-                )
-
-                val isLast = index == pendingChapters.lastIndex
-                if (!isLast && job.requestDelayMs > 0L) {
-                    delay(job.requestDelayMs)
-                }
             }
-        } finally {
-            runCatching { session?.close() }
         }
 
-        return CrawlOutcome.Finished(
-            completedCount = completedCount,
-            failedCount = failedCount,
+        suspend fun waitIfCoolingDown() {
+            while (haltSignal.get() == null && !isStopped) {
+                val remaining = globalCooldownUntilMs.get() - System.currentTimeMillis()
+                if (remaining <= 0L) {
+                    progressTracker.setCooldown(job.id, false)
+                    break
+                }
+                progressTracker.setCooldown(job.id, true)
+                delay(remaining.coerceAtMost(COOLDOWN_POLL_STEP_MS))
+            }
+        }
+
+        try {
+            coroutineScope {
+                val workers = plannedParts.indices.map { partIndex ->
+                    async {
+                        // Stagger lane startup so N parallel parts don't burst at the exact same millisecond.
+                        if (partIndex > 0) {
+                            delay(LANE_STAGGER_MS * partIndex)
+                        }
+                        var session: PluginSession? = null
+                        try {
+                            while (haltSignal.get() == null) {
+                                if (isStopped) {
+                                    haltSignal.compareAndSet(null, PoolHaltReason.WorkerStopped)
+                                    break
+                                }
+
+                                val dbJob = jobDao.getById(job.id)
+                                if (dbJob == null ||
+                                    dbJob.parsedStatus == DownloadJobStatus.PAUSED ||
+                                    dbJob.parsedStatus == DownloadJobStatus.CANCELLED
+                                ) {
+                                    haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
+                                    break
+                                }
+
+                                waitIfCoolingDown()
+                                if (haltSignal.get() != null) break
+
+                                val claimed = claimNextChapter(partIndex) ?: break
+                                val chapter = claimed.chapter
+                                emitProgressThrottled(chapter.chapterName)
+
+                                var fetchedHtml: String? = null
+                                var lastError: Throwable? = null
+                                var attemptsUsed = 0
+
+                                for (attempt in 1..MAX_CHAPTER_ATTEMPTS) {
+                                    attemptsUsed = attempt
+                                    if (isStopped) {
+                                        haltSignal.compareAndSet(null, PoolHaltReason.WorkerStopped)
+                                        break
+                                    }
+                                    if (haltSignal.get() != null) break
+
+                                    waitIfCoolingDown()
+                                    if (haltSignal.get() != null) break
+
+                                    try {
+                                        val activeSession = session ?: jsRuntime.openSession(
+                                            pluginId = job.pluginId,
+                                            scriptCode = pluginScript,
+                                        ).also { session = it }
+
+                                        val rawHtml = activeSession.parseChapter(chapter.chapterPath)
+                                        if (rawHtml.isBlank()) {
+                                            throw IOException("Plugin returned empty chapter content.")
+                                        }
+                                        fetchedHtml = rawHtml
+                                        break
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: PluginRuntimeException) {
+                                        if (e.isCloudflareChallenge) {
+                                            val cfUrl = e.url?.takeIf { it.isNotBlank() }
+                                                ?: NovelUrlMatcher.resolveHttpUrl(chapter.chapterPath, job.pluginSite)
+                                                ?: job.novelUrl
+                                            haltSignal.compareAndSet(
+                                                null,
+                                                PoolHaltReason.Cloudflare(
+                                                    chapterName = chapter.chapterName,
+                                                    challengeUrl = cfUrl,
+                                                ),
+                                            )
+                                            break
+                                        }
+                                        if (isRateLimitError(e)) {
+                                            val until = System.currentTimeMillis() + RATE_LIMIT_COOLDOWN_MS
+                                            globalCooldownUntilMs.accumulateAndGet(until) { cur, target ->
+                                                maxOf(cur, target)
+                                            }
+                                            progressTracker.setCooldown(job.id, true)
+                                            logger.w(
+                                                "Download",
+                                                "Job #${job.id} part ${partIndex + 1} hit rate limit (${e.httpStatus}); cooling down ${RATE_LIMIT_COOLDOWN_MS}ms",
+                                            )
+                                        }
+                                        lastError = e
+                                        runCatching { session?.close() }
+                                        session = null
+                                    } catch (t: Throwable) {
+                                        lastError = t
+                                    }
+
+                                    if (attempt < MAX_CHAPTER_ATTEMPTS && haltSignal.get() == null) {
+                                        delay(RETRY_BASE_DELAY_MS * attempt)
+                                        val refreshed = jobDao.getById(job.id)
+                                        if (refreshed == null ||
+                                            refreshed.parsedStatus == DownloadJobStatus.PAUSED ||
+                                            refreshed.parsedStatus == DownloadJobStatus.CANCELLED
+                                        ) {
+                                            haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
+                                            break
+                                        }
+                                    }
+                                }
+
+                                if (haltSignal.get() != null) break
+
+                                if (fetchedHtml != null) {
+                                    val cachedPath = chapterCacheStorage.writeChapter(
+                                        jobId = job.id,
+                                        orderIndex = chapter.orderIndex,
+                                        html = fetchedHtml,
+                                    )
+                                    chapterDao.markDownloaded(
+                                        id = chapter.id,
+                                        cachedHtmlPath = cachedPath,
+                                        downloadedAt = System.currentTimeMillis(),
+                                    )
+                                    completedCounter.incrementAndGet()
+                                    consecutiveFailures.set(0)
+                                    progressTracker.recordChapterFinished(
+                                        jobId = job.id,
+                                        partIndex = claimed.ownerPartIndex,
+                                        succeeded = true,
+                                    )
+                                    emitProgressThrottled(chapter.chapterName)
+                                } else {
+                                    val reason = lastError?.message ?: "Failed to fetch chapter."
+                                    logger.w(
+                                        "Download",
+                                        "Job #${job.id} part ${partIndex + 1} chapter '${chapter.chapterName}' " +
+                                            "failed after $attemptsUsed attempt(s): $reason",
+                                    )
+                                    chapterDao.markFailed(
+                                        id = chapter.id,
+                                        attemptCount = chapter.attemptCount + attemptsUsed,
+                                        errorMessage = reason,
+                                    )
+                                    failedCounter.incrementAndGet()
+                                    progressTracker.recordChapterFinished(
+                                        jobId = job.id,
+                                        partIndex = claimed.ownerPartIndex,
+                                        succeeded = false,
+                                    )
+                                    val consecutive = consecutiveFailures.incrementAndGet()
+                                    if (consecutive >= MAX_CONSECUTIVE_FAILURES) {
+                                        haltSignal.compareAndSet(
+                                            null,
+                                            PoolHaltReason.ConsecutiveFailureLimit(reason),
+                                        )
+                                        break
+                                    }
+                                    emitProgressThrottled(chapter.chapterName)
+                                }
+
+                                if (job.requestDelayMs > 0L && haltSignal.get() == null) {
+                                    delay(job.requestDelayMs)
+                                }
+                            }
+                        } finally {
+                            runCatching { session?.close() }
+                        }
+                    }
+                }
+                workers.awaitAll()
+            }
+        } finally {
+            progressTracker.clearJob(job.id)
+        }
+
+        val finalCompleted = completedCounter.get()
+        val finalFailed = failedCounter.get()
+        jobDao.updateProgress(
+            id = job.id,
+            completedChapters = finalCompleted,
+            failedChapters = finalFailed,
+            currentChapterTitle = null,
+            updatedAt = System.currentTimeMillis(),
         )
+
+        return when (val halt = haltSignal.get()) {
+            null -> CrawlOutcome.Finished(
+                completedCount = finalCompleted,
+                failedCount = finalFailed,
+            )
+
+            PoolHaltReason.PausedOrCancelled -> CrawlOutcome.Interrupted
+
+            PoolHaltReason.WorkerStopped -> {
+                requeueIfStillActive(job.id)
+                CrawlOutcome.Interrupted
+            }
+
+            is PoolHaltReason.Cloudflare -> {
+                logger.w(
+                    "Download",
+                    "Job #${job.id} paused for Cloudflare at '${halt.chapterName}' (${halt.challengeUrl})",
+                )
+                jobDao.updateStatus(
+                    id = job.id,
+                    status = DownloadJobStatus.PAUSED.name,
+                    errorMessage = "Cloudflare verification required at \"${halt.chapterName}\". " +
+                        "Verify in WebView to resume.",
+                    isCloudflareBlocked = true,
+                    challengeUrl = halt.challengeUrl,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                notificationHelper.notifyCloudflarePaused(job.id, job.novelTitle)
+                CrawlOutcome.Interrupted
+            }
+
+            is PoolHaltReason.ConsecutiveFailureLimit -> {
+                failJob(
+                    job = job,
+                    message = "Stopped after $MAX_CONSECUTIVE_FAILURES consecutive errors. " +
+                        "Last error: ${halt.lastReason}. Downloaded chapters are cached—tap Retry to continue.",
+                )
+                CrawlOutcome.Interrupted
+            }
+        }
     }
 
     private suspend fun packageAndExport(
@@ -544,7 +714,6 @@ class NovelDownloadWorker @AssistedInject constructor(
                 "Completed job #$jobId '${job.novelTitle}': ${exportedRecords.size} volume(s), " +
                     "${downloadedChapters.size} chapters, $failedCount skipped",
             )
-            // Clean up superseded local export files from an earlier partial build (if any).
             val newPaths = exportedRecords.mapTo(HashSet()) { it.localPath }
             previousExports
                 .filter { it.localPath !in newPaths }
@@ -560,7 +729,6 @@ class NovelDownloadWorker @AssistedInject constructor(
             throw e
         } catch (t: Throwable) {
             logger.e("EPUB", "Job #$jobId packaging failed: ${t.message}", t)
-            // Clean up any partial files from this packaging attempt.
             exportedRecords.forEach { exportManager.deleteLocalExport(it) }
             failJob(
                 job = job,
@@ -619,6 +787,30 @@ class NovelDownloadWorker @AssistedInject constructor(
         }
     }
 
+    private fun isRateLimitError(error: PluginRuntimeException): Boolean =
+        error.httpStatus == 429 ||
+            error.message?.contains("429", ignoreCase = true) == true ||
+            error.message?.contains("too many requests", ignoreCase = true) == true ||
+            error.message?.contains("rate limit", ignoreCase = true) == true
+
+    private data class ClaimedChapter(
+        val ownerPartIndex: Int,
+        val chapter: DownloadChapterEntity,
+    )
+
+    private sealed interface PoolHaltReason {
+        data object PausedOrCancelled : PoolHaltReason
+        data object WorkerStopped : PoolHaltReason
+        data class Cloudflare(
+            val chapterName: String,
+            val challengeUrl: String,
+        ) : PoolHaltReason
+
+        data class ConsecutiveFailureLimit(
+            val lastReason: String,
+        ) : PoolHaltReason
+    }
+
     private sealed interface CrawlOutcome {
         data object Interrupted : CrawlOutcome
         data class Finished(
@@ -631,5 +823,9 @@ class NovelDownloadWorker @AssistedInject constructor(
         private const val MAX_CHAPTER_ATTEMPTS = 3
         private const val RETRY_BASE_DELAY_MS = 1_200L
         private const val MAX_CONSECUTIVE_FAILURES = 5
+        private const val LANE_STAGGER_MS = 150L
+        private const val PROGRESS_EMIT_INTERVAL_MS = 350L
+        private const val RATE_LIMIT_COOLDOWN_MS = 4_000L
+        private const val COOLDOWN_POLL_STEP_MS = 250L
     }
 }

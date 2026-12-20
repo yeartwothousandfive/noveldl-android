@@ -16,6 +16,7 @@ import com.noveldl.app.core.epub.EpubExportManager
 import com.noveldl.app.core.epub.LanguageCodeMapper
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
+import com.noveldl.app.core.preferences.UserSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -47,6 +48,7 @@ data class EnqueueDownloadRequest(
     val includeImages: Boolean,
     val chaptersPerVolume: Int,
     val requestDelayMs: Long,
+    val parallelParts: Int = UserSettings.DEFAULT_PARALLEL_CONNECTIONS,
 )
 
 /**
@@ -103,6 +105,7 @@ class DownloadQueueManager @Inject constructor(
                     includeImages = request.includeImages,
                     chaptersPerVolume = request.chaptersPerVolume.coerceAtLeast(0),
                     requestDelayMs = request.requestDelayMs.coerceAtLeast(0L),
+                    parallelParts = UserSettings.clampParallelConnections(request.parallelParts),
                     createdAt = now,
                     updatedAt = now,
                 ),
@@ -129,7 +132,8 @@ class DownloadQueueManager @Inject constructor(
         jobDao.updateWorkRequestId(jobId, workId, System.currentTimeMillis())
         logger.i(
             "Queue",
-            "Enqueued job #$jobId '${request.novelTitle}' (${request.chapters.size} ch, plugin=${request.pluginId})",
+            "Enqueued job #$jobId '${request.novelTitle}' (${request.chapters.size} ch, " +
+                "${UserSettings.clampParallelConnections(request.parallelParts)}x parts, plugin=${request.pluginId})",
         )
         jobId
     }.onFailure { err ->
@@ -221,6 +225,52 @@ class DownloadQueueManager @Inject constructor(
                 }
             }
         }
+    }
+
+    suspend fun appendNewChaptersToJob(
+        jobId: Long,
+        newChapters: List<EnqueueChapterSelection>,
+        parallelParts: Int = UserSettings.DEFAULT_PARALLEL_CONNECTIONS,
+    ): Result<Int> = runCatching {
+        require(newChapters.isNotEmpty()) { "No new chapters to append." }
+        val existingJob = jobDao.getById(jobId)
+            ?: throw IllegalStateException("Download job #$jobId no longer exists.")
+
+        val now = System.currentTimeMillis()
+        val clampedParts = UserSettings.clampParallelConnections(parallelParts)
+        database.withTransaction {
+            val nextOrderStart = chapterDao.getMaxOrderIndex(jobId) + 1
+            val entities = newChapters.mapIndexed { offset, selection ->
+                DownloadChapterEntity(
+                    jobId = jobId,
+                    orderIndex = nextOrderStart + offset,
+                    sourceChapterIndex = selection.sourceChapterIndex,
+                    chapterName = selection.chapter.name.trim()
+                        .ifEmpty { "Chapter ${selection.sourceChapterIndex}" },
+                    chapterPath = selection.chapter.path,
+                    releaseTime = selection.chapter.releaseTime,
+                    chapterNumber = selection.chapter.chapterNumber,
+                    status = DownloadChapterStatus.PENDING.name,
+                )
+            }
+            chapterDao.insertAll(entities)
+            val updatedTotal = existingJob.totalChapters + entities.size
+            jobDao.prepareForIncrementalUpdate(
+                id = jobId,
+                totalChapters = updatedTotal,
+                parallelParts = clampedParts,
+                updatedAt = now,
+            )
+        }
+        val workId = scheduleQueueWorker()
+        jobDao.updateWorkRequestId(jobId, workId, System.currentTimeMillis())
+        logger.i(
+            "Queue",
+            "Appended ${newChapters.size} new chapter(s) to job #$jobId '${existingJob.novelTitle}' ($clampedParts x parts)",
+        )
+        newChapters.size
+    }.onFailure { err ->
+        logger.e("Queue", "Failed to append new chapters to job #$jobId: ${err.message}", err)
     }
 
     suspend fun clearFinishedJobs() {

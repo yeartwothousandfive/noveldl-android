@@ -34,6 +34,14 @@ class AppPreferencesValidationTest {
     }
 
     @Test
+    fun parallelConnections_clampsToSafeBounds() {
+        assertEquals(UserSettings.MIN_PARALLEL_CONNECTIONS, UserSettings.clampParallelConnections(0))
+        assertEquals(UserSettings.MIN_PARALLEL_CONNECTIONS, UserSettings.clampParallelConnections(-4))
+        assertEquals(3, UserSettings.clampParallelConnections(3))
+        assertEquals(UserSettings.MAX_PARALLEL_CONNECTIONS, UserSettings.clampParallelConnections(32))
+    }
+
+    @Test
     fun effectiveUserAgent_usesDefaultWhenCustomBlank() {
         val defaults = UserSettings(customUserAgent = "   ")
         assertEquals(UserSettings.DEFAULT_USER_AGENT, defaults.effectiveUserAgent)

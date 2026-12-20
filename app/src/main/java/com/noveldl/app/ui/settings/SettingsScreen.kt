@@ -38,6 +38,7 @@ import com.noveldl.app.core.preferences.ThemeMode
 import kotlin.math.roundToLong
 
 private val VOLUME_SPLIT_PRESETS = listOf(0, 100, 250, 500)
+private val PARALLEL_PARTS_PRESETS = listOf(1, 2, 3, 4, 6)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -148,6 +149,44 @@ fun SettingsScreen(
                             },
                             valueRange = 0f..3000f,
                         )
+                    }
+
+                    HorizontalDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Download parts (parallel)",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = "${settings.parallelConnections}x",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = "Split chapters across concurrent connections for faster downloads. Use 1x for strict rate-limited sites.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PARALLEL_PARTS_PRESETS.forEach { count ->
+                                FilterChip(
+                                    selected = settings.parallelConnections == count,
+                                    onClick = { viewModel.setParallelConnections(count) },
+                                    label = {
+                                        Text(if (count == 1) "1x (Sequential)" else "${count}x")
+                                    },
+                                )
+                            }
+                        }
                     }
 
                     HorizontalDivider()

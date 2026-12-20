@@ -62,6 +62,7 @@ data class NovelDetailUiState(
     val settings: UserSettings = UserSettings(),
     val estimatedVolumeCount: Int = 0,
     val suggestedFileName: String = "",
+    val selectedParallelParts: Int = UserSettings.DEFAULT_PARALLEL_CONNECTIONS,
     val isEnqueueing: Boolean = false,
     val snackbarMessage: String? = null,
     val snackbarShowQueueAction: Boolean = false,
@@ -96,6 +97,7 @@ private data class NovelDetailStateInternal(
     val challengeUrl: String? = null,
     val webViewUrl: String? = null,
     val webViewRetryTarget: WebViewRetryTarget = WebViewRetryTarget.NONE,
+    val parallelPartsOverride: Int? = null,
     val isEnqueueing: Boolean = false,
     val snackbarMessage: String? = null,
     val snackbarShowQueueAction: Boolean = false,
@@ -193,6 +195,7 @@ class NovelDetailViewModel @Inject constructor(
                 selectedIndices = state.selectedIndices,
                 totalCount = state.chapters.size,
             ),
+            selectedParallelParts = state.parallelPartsOverride ?: settings.parallelConnections,
             isEnqueueing = state.isEnqueueing,
             snackbarMessage = state.snackbarMessage,
             snackbarShowQueueAction = state.snackbarShowQueueAction,
@@ -548,6 +551,11 @@ class NovelDetailViewModel @Inject constructor(
         }
     }
 
+    fun setDownloadParallelParts(parts: Int) {
+        val clamped = UserSettings.clampParallelConnections(parts)
+        internal.update { it.copy(parallelPartsOverride = clamped) }
+    }
+
     fun confirmDownloadSelection() {
         val state = uiState.value
         if (state.selectedIndices.isEmpty() || state.isEnqueueing) return
@@ -591,6 +599,7 @@ class NovelDetailViewModel @Inject constructor(
             includeImages = state.settings.includeChapterImages,
             chaptersPerVolume = state.settings.chaptersPerVolume,
             requestDelayMs = state.settings.requestDelayMs,
+            parallelParts = state.selectedParallelParts,
         )
 
         viewModelScope.launch {

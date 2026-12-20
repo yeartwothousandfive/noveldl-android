@@ -1,7 +1,9 @@
 package com.noveldl.app.core.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.noveldl.app.core.preferences.UserSettings
 import kotlinx.serialization.Serializable
 
 enum class DownloadJobStatus {
@@ -63,6 +65,8 @@ data class DownloadJobEntity(
     val includeImages: Boolean = true,
     val chaptersPerVolume: Int = 0,
     val requestDelayMs: Long = 600L,
+    @ColumnInfo(defaultValue = "3")
+    val parallelParts: Int = UserSettings.DEFAULT_PARALLEL_CONNECTIONS,
     val outputFilesJson: String = "[]",
     val errorMessage: String? = null,
     val isCloudflareBlocked: Boolean = false,

@@ -120,6 +120,27 @@ interface DownloadJobDao {
     @Query("UPDATE download_jobs SET workRequestId = :workRequestId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateWorkRequestId(id: Long, workRequestId: String?, updatedAt: Long)
 
+    @Query(
+        """
+        UPDATE download_jobs
+        SET totalChapters = :totalChapters,
+            parallelParts = :parallelParts,
+            status = 'QUEUED',
+            errorMessage = NULL,
+            isCloudflareBlocked = 0,
+            challengeUrl = NULL,
+            currentChapterTitle = NULL,
+            updatedAt = :updatedAt
+        WHERE id = :id
+        """,
+    )
+    suspend fun prepareForIncrementalUpdate(
+        id: Long,
+        totalChapters: Int,
+        parallelParts: Int,
+        updatedAt: Long,
+    )
+
     @Query("DELETE FROM download_jobs WHERE id = :id")
     suspend fun deleteById(id: Long)
 

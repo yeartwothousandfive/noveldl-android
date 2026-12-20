@@ -43,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -434,6 +435,7 @@ fun NovelDetailScreen(
         ) {
             DownloadPreviewSheetContent(
                 state = state,
+                onSelectParallelParts = viewModel::setDownloadParallelParts,
                 onDismiss = { showDownloadSheet = false },
                 onConfirm = {
                     showDownloadSheet = false
@@ -816,9 +818,11 @@ private fun RangeExpressionDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DownloadPreviewSheetContent(
     state: NovelDetailUiState,
+    onSelectParallelParts: (Int) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -854,6 +858,27 @@ private fun DownloadPreviewSheetContent(
             label = "Chapter images",
             value = if (state.settings.includeChapterImages) "Embed inline images" else "Text only",
         )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SheetInfoRow(
+                label = "Download parts",
+                value = if (state.selectedParallelParts <= 1) {
+                    "1x (Sequential)"
+                } else {
+                    "${state.selectedParallelParts}x parallel"
+                },
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(1, 2, 3, 4, 6).forEach { count ->
+                    FilterChip(
+                        selected = state.selectedParallelParts == count,
+                        onClick = { onSelectParallelParts(count) },
+                        label = { Text("${count}x") },
+                    )
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
