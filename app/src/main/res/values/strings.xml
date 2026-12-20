@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NovelDL</string>
+    <string name="channel_downloads_name">Novel Downloads</string>
+    <string name="channel_downloads_description">Progress and status notifications for active EPUB download jobs.</string>
+</resources>
