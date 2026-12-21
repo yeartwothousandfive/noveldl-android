@@ -325,8 +325,12 @@ class PluginSession internal constructor(
                     if (envelope.__error || !envelope.__ok) {
                         val challenge = fetchBridge.consumeLastChallenge()
                         val httpError = fetchBridge.consumeLastHttpError()
+                        val normalizedMessage = envelope.message
+                            ?.trim()
+                            ?.takeUnless { it.isEmpty() || it == "null" || it == "undefined" }
+                            ?: "Plugin execution failed"
                         val initial = PluginRuntimeException(
-                            message = envelope.message ?: "Plugin execution failed",
+                            message = normalizedMessage,
                             code = envelope.code,
                             httpStatus = envelope.status,
                             url = envelope.url ?: challenge?.url ?: httpError?.url,

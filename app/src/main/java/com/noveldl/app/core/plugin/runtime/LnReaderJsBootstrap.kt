@@ -1214,9 +1214,12 @@ internal object LnReaderJsBootstrap {
   };
 
   function wrapError(err) {
+    var msg = (err && err.message)
+      ? String(err.message)
+      : (err === null || err === undefined ? 'Plugin execution failed' : String(err));
     return JSON.stringify({
       __error: true,
-      message: (err && err.message) ? String(err.message) : String(err),
+      message: msg,
       stack: (err && err.stack) ? String(err.stack) : null,
       code: (err && err.code) ? String(err.code) : null,
       status: (err && typeof err.status === 'number') ? err.status : null,

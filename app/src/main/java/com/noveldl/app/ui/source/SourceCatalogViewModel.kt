@@ -58,6 +58,8 @@ class SourceCatalogViewModel @Inject constructor(
     val uiState: StateFlow<SourceCatalogUiState> = _uiState.asStateFlow()
 
     private var loadJob: Job? = null
+    @Volatile
+    private var filtersLoaded: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -71,32 +73,27 @@ class SourceCatalogViewModel @Inject constructor(
                     )
                 }
             } else {
-                loadFilters()
                 loadFirstPage()
             }
         }
     }
 
-    private fun loadFilters() {
-        viewModelScope.launch {
-            browseService.fetchPluginFilters(pluginId).onSuccess { definitions ->
-                if (definitions.isEmpty()) return@onSuccess
-                val defaults = PluginFilterCodec.defaultValues(definitions)
-                _uiState.update { current ->
-                    // Preserve any filter choices if already modified, filling missing defaults.
-                    val mergedValues = defaults + current.filterValues.filterKeys { key ->
-                        definitions.any { it.key == key }
-                    }
-                    current.copy(
-                        filterDefinitions = definitions,
-                        filterValues = mergedValues,
-                        activeFilterCount = PluginFilterCodec.countActiveOverrides(
-                            definitions,
-                            mergedValues,
-                        ),
-                    )
-                }
+    private fun applyLoadedFilters(definitions: List<PluginFilterDefinition>) {
+        filtersLoaded = true
+        if (definitions.isEmpty()) return
+        val defaults = PluginFilterCodec.defaultValues(definitions)
+        _uiState.update { current ->
+            val mergedValues = defaults + current.filterValues.filterKeys { key ->
+                definitions.any { it.key == key }
             }
+            current.copy(
+                filterDefinitions = definitions,
+                filterValues = mergedValues,
+                activeFilterCount = PluginFilterCodec.countActiveOverrides(
+                    definitions,
+                    mergedValues,
+                ),
+            )
         }
     }
 
@@ -266,19 +263,39 @@ class SourceCatalogViewModel @Inject constructor(
             )
 
             val result = when (state.mode) {
-                SourceBrowseMode.POPULAR -> browseService.fetchPopularNovels(
-                    pluginId = plugin.id,
-                    pageNo = page,
-                    showLatest = false,
-                    filtersJson = filtersJson,
-                )
+                SourceBrowseMode.POPULAR -> if (!filtersLoaded) {
+                    browseService.fetchPopularNovelsWithFilters(
+                        pluginId = plugin.id,
+                        pageNo = page,
+                        showLatest = false,
+                        filtersJson = filtersJson,
+                        onFiltersLoaded = ::applyLoadedFilters,
+                    )
+                } else {
+                    browseService.fetchPopularNovels(
+                        pluginId = plugin.id,
+                        pageNo = page,
+                        showLatest = false,
+                        filtersJson = filtersJson,
+                    )
+                }
 
-                SourceBrowseMode.LATEST -> browseService.fetchPopularNovels(
-                    pluginId = plugin.id,
-                    pageNo = page,
-                    showLatest = true,
-                    filtersJson = filtersJson,
-                )
+                SourceBrowseMode.LATEST -> if (!filtersLoaded) {
+                    browseService.fetchPopularNovelsWithFilters(
+                        pluginId = plugin.id,
+                        pageNo = page,
+                        showLatest = true,
+                        filtersJson = filtersJson,
+                        onFiltersLoaded = ::applyLoadedFilters,
+                    )
+                } else {
+                    browseService.fetchPopularNovels(
+                        pluginId = plugin.id,
+                        pageNo = page,
+                        showLatest = true,
+                        filtersJson = filtersJson,
+                    )
+                }
 
                 SourceBrowseMode.SEARCH -> browseService.searchNovels(
                     pluginId = plugin.id,

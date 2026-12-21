@@ -79,20 +79,57 @@ class PluginBrowseService @Inject constructor(
         pageNo: Int,
         showLatest: Boolean,
         filtersJson: String? = null,
+    ): Result<List<NovelItem>> = fetchPopularNovelsInternal(
+        pluginId = pluginId,
+        pageNo = pageNo,
+        showLatest = showLatest,
+        filtersJson = filtersJson,
+        onFiltersLoaded = null,
+    )
+
+    /**
+     * Loads plugin filter definitions and fetches popular/latest novels inside a single
+     * QuickJS session so initial screen startup does not spawn concurrent VMs. Invokes
+     * [onFiltersLoaded] before the catalog network request so filters stay available even
+     * if the catalog fetch fails.
+     */
+    suspend fun fetchPopularNovelsWithFilters(
+        pluginId: String,
+        pageNo: Int,
+        showLatest: Boolean,
+        filtersJson: String? = null,
+        onFiltersLoaded: (List<PluginFilterDefinition>) -> Unit,
+    ): Result<List<NovelItem>> = fetchPopularNovelsInternal(
+        pluginId = pluginId,
+        pageNo = pageNo,
+        showLatest = showLatest,
+        filtersJson = filtersJson,
+        onFiltersLoaded = onFiltersLoaded,
+    )
+
+    private suspend fun fetchPopularNovelsInternal(
+        pluginId: String,
+        pageNo: Int,
+        showLatest: Boolean,
+        filtersJson: String?,
+        onFiltersLoaded: ((List<PluginFilterDefinition>) -> Unit)?,
     ): Result<List<NovelItem>> = runSuspendCatching("popularNovels($pluginId, p=$pageNo)") {
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        val raw = jsRuntime.popularNovels(
-            pluginId = pluginId,
-            scriptCode = script,
-            pageNo = pageNo,
-            options = PopularNovelsOptions(
-                showLatestNovels = showLatest,
-                filtersJson = filtersJson,
-            ),
-        )
-        raw.map { normalizeNovelItem(it, plugin.site) }
+        jsRuntime.openSession(pluginId, script).use { session ->
+            if (onFiltersLoaded != null) {
+                runCatching { session.getFilters() }.getOrNull()?.let(onFiltersLoaded)
+            }
+            val raw = session.popularNovels(
+                pageNo = pageNo,
+                options = PopularNovelsOptions(
+                    showLatestNovels = showLatest,
+                    filtersJson = filtersJson,
+                ),
+            )
+            raw.map { normalizeNovelItem(it, plugin.site) }
+        }
     }
 
     suspend fun searchNovels(

@@ -731,4 +731,30 @@ class LnReaderJsRuntimeTest {
             thrown.message!!.contains("HTTP 404") && thrown.message!!.contains("HTML"),
         )
     }
+
+    @Test
+    fun nullRejectionInPluginProducesFallbackErrorMessage() = runBlocking {
+        val pluginScript = """
+            exports.default = {
+              id: 'null-reject',
+              name: 'Null Reject',
+              version: '1.0.0',
+              site: 'https://example.com',
+              icon: '',
+              async popularNovels() {
+                throw null;
+              },
+            };
+        """.trimIndent()
+
+        var thrown: PluginRuntimeException? = null
+        try {
+            runtime.popularNovels("null-reject", pluginScript, pageNo = 1)
+        } catch (e: PluginRuntimeException) {
+            thrown = e
+        }
+
+        assertTrue("Expected PluginRuntimeException", thrown != null)
+        assertEquals("Plugin execution failed", thrown!!.message)
+    }
 }
