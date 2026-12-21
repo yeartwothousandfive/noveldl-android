@@ -325,12 +325,8 @@ class PluginSession internal constructor(
                     if (envelope.__error || !envelope.__ok) {
                         val challenge = fetchBridge.consumeLastChallenge()
                         val httpError = fetchBridge.consumeLastHttpError()
-                        val normalizedMessage = envelope.message
-                            ?.trim()
-                            ?.takeUnless { it.isEmpty() || it == "null" || it == "undefined" }
-                            ?: "Plugin execution failed"
                         val initial = PluginRuntimeException(
-                            message = normalizedMessage,
+                            message = normalizeErrorMessage(envelope.message),
                             code = envelope.code,
                             httpStatus = envelope.status,
                             url = envelope.url ?: challenge?.url ?: httpError?.url,
@@ -423,11 +419,19 @@ class PluginSession internal constructor(
     private fun encodeNullable(value: String?): String =
         if (value == null) "null" else json.encodeToString(value)
 
+    private fun normalizeErrorMessage(
+        raw: String?,
+        fallback: String = "Plugin execution failed",
+    ): String = raw
+        ?.trim()
+        ?.takeUnless { it.isEmpty() || it == "null" || it == "undefined" }
+        ?: fallback
+
     private fun splitQuickJsMessage(raw: String?): Pair<String, String?> {
         val normalized = raw?.trim().orEmpty()
-        if (normalized.isEmpty()) return "JavaScript execution error" to null
+        if (normalized.isEmpty()) return "Plugin execution failed" to null
         val lines = normalized.lines()
-        val summary = lines.first().trim().ifEmpty { "JavaScript execution error" }
+        val summary = normalizeErrorMessage(lines.first())
         val stack = lines.drop(1).joinToString("\n").trim().ifEmpty { null }
         return summary to stack
     }
