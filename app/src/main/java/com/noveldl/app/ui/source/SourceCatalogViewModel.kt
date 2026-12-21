@@ -7,6 +7,9 @@ import com.noveldl.app.core.browse.NovelUrlMatcher
 import com.noveldl.app.core.browse.PluginBrowseService
 import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PluginFilterCodec
+import com.noveldl.app.core.plugin.model.PluginFilterDefinition
+import com.noveldl.app.core.plugin.model.PluginFilterValue
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -29,6 +32,10 @@ data class SourceCatalogUiState(
     val mode: SourceBrowseMode = SourceBrowseMode.POPULAR,
     val searchQuery: String = "",
     val activeSearchQuery: String = "",
+    val filterDefinitions: List<PluginFilterDefinition> = emptyList(),
+    val filterValues: Map<String, PluginFilterValue> = emptyMap(),
+    val activeFilterCount: Int = 0,
+    val isFilterSheetOpen: Boolean = false,
     val novels: List<NovelItem> = emptyList(),
     val currentPage: Int = 0,
     val hasMorePages: Boolean = true,
@@ -64,8 +71,84 @@ class SourceCatalogViewModel @Inject constructor(
                     )
                 }
             } else {
+                loadFilters()
                 loadFirstPage()
             }
+        }
+    }
+
+    private fun loadFilters() {
+        viewModelScope.launch {
+            browseService.fetchPluginFilters(pluginId).onSuccess { definitions ->
+                if (definitions.isEmpty()) return@onSuccess
+                val defaults = PluginFilterCodec.defaultValues(definitions)
+                _uiState.update { current ->
+                    // Preserve any filter choices if already modified, filling missing defaults.
+                    val mergedValues = defaults + current.filterValues.filterKeys { key ->
+                        definitions.any { it.key == key }
+                    }
+                    current.copy(
+                        filterDefinitions = definitions,
+                        filterValues = mergedValues,
+                        activeFilterCount = PluginFilterCodec.countActiveOverrides(
+                            definitions,
+                            mergedValues,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun openFilterSheet() {
+        if (_uiState.value.filterDefinitions.isEmpty()) return
+        _uiState.update { it.copy(isFilterSheetOpen = true) }
+    }
+
+    fun dismissFilterSheet() {
+        _uiState.update { it.copy(isFilterSheetOpen = false) }
+    }
+
+    fun applyFilters(newValues: Map<String, PluginFilterValue>) {
+        val current = _uiState.value
+        val definitions = current.filterDefinitions
+        val defaults = PluginFilterCodec.defaultValues(definitions)
+        val sanitized = defaults + newValues.filterKeys { key -> definitions.any { it.key == key } }
+        val activeCount = PluginFilterCodec.countActiveOverrides(definitions, sanitized)
+        val nextMode = when {
+            current.mode == SourceBrowseMode.SEARCH -> SourceBrowseMode.POPULAR
+            current.mode == SourceBrowseMode.LATEST && activeCount > 0 -> SourceBrowseMode.POPULAR
+            else -> current.mode
+        }
+        _uiState.update {
+            it.copy(
+                mode = nextMode,
+                activeSearchQuery = if (nextMode == SourceBrowseMode.SEARCH) it.activeSearchQuery else "",
+                filterValues = sanitized,
+                activeFilterCount = activeCount,
+                isFilterSheetOpen = false,
+                errorMessage = null,
+                isCloudflareError = false,
+            )
+        }
+        loadFirstPage()
+    }
+
+    fun resetFilters() {
+        val current = _uiState.value
+        val defaults = PluginFilterCodec.defaultValues(current.filterDefinitions)
+        val hadActive = current.activeFilterCount > 0
+        _uiState.update {
+            it.copy(
+                filterValues = defaults,
+                activeFilterCount = 0,
+                isFilterSheetOpen = false,
+                errorMessage = if (hadActive) null else it.errorMessage,
+                isCloudflareError = if (hadActive) false else it.isCloudflareError,
+            )
+        }
+        if (hadActive && current.mode != SourceBrowseMode.SEARCH) {
+            loadFirstPage()
         }
     }
 
@@ -177,17 +260,24 @@ class SourceCatalogViewModel @Inject constructor(
                 )
             }
 
+            val filtersJson = PluginFilterCodec.toFiltersJson(
+                definitions = state.filterDefinitions,
+                values = state.filterValues,
+            )
+
             val result = when (state.mode) {
                 SourceBrowseMode.POPULAR -> browseService.fetchPopularNovels(
                     pluginId = plugin.id,
                     pageNo = page,
                     showLatest = false,
+                    filtersJson = filtersJson,
                 )
 
                 SourceBrowseMode.LATEST -> browseService.fetchPopularNovels(
                     pluginId = plugin.id,
                     pageNo = page,
                     showLatest = true,
+                    filtersJson = filtersJson,
                 )
 
                 SourceBrowseMode.SEARCH -> browseService.searchNovels(

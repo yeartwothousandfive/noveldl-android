@@ -1,5 +1,6 @@
 package com.noveldl.app.ui.source
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -21,9 +23,11 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -143,6 +147,7 @@ fun SourceCatalogScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -157,6 +162,28 @@ fun SourceCatalogScreen(
                     onClick = { viewModel.selectMode(SourceBrowseMode.LATEST) },
                     label = { Text(SourceBrowseMode.LATEST.label) },
                 )
+                if (state.filterDefinitions.isNotEmpty()) {
+                    FilterChip(
+                        selected = state.activeFilterCount > 0 && state.mode != SourceBrowseMode.SEARCH,
+                        onClick = viewModel::openFilterSheet,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(FilterChipDefaults.IconSize),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (state.activeFilterCount > 0) {
+                                    "Filters (${state.activeFilterCount})"
+                                } else {
+                                    "Filters"
+                                },
+                            )
+                        },
+                    )
+                }
                 if (state.activeSearchQuery.isNotBlank()) {
                     FilterChip(
                         selected = state.mode == SourceBrowseMode.SEARCH,
@@ -286,6 +313,16 @@ fun SourceCatalogScreen(
                 }
             }
         }
+    }
+
+    if (state.isFilterSheetOpen && state.filterDefinitions.isNotEmpty()) {
+        SourceCatalogFilterSheet(
+            definitions = state.filterDefinitions,
+            currentValues = state.filterValues,
+            onDismiss = viewModel::dismissFilterSheet,
+            onApply = viewModel::applyFilters,
+            onReset = viewModel::resetFilters,
+        )
     }
 
     state.webViewUrl?.let { url ->

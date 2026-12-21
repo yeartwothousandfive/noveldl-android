@@ -282,11 +282,29 @@ internal object LnReaderJsBootstrap {
       redirected: false,
       text: function() { return Promise.resolve(bodyText); },
       json: function() {
-        try {
-          return Promise.resolve(JSON.parse(bodyText));
-        } catch (e) {
-          return Promise.reject(new SyntaxError('Invalid JSON response: ' + e.message));
-        }
+        return Promise.resolve().then(function() {
+          try {
+            return JSON.parse(bodyText);
+          } catch (e) {
+            var trimmed = bodyText.trim();
+            var looksLikeHtml = trimmed.charAt(0) === '<';
+            var statusLabel = resp.status > 0
+              ? ('HTTP ' + resp.status + (resp.statusText ? (' ' + resp.statusText) : ''))
+              : '';
+            var msg;
+            if (!resp.ok && statusLabel) {
+              msg = statusLabel + (looksLikeHtml ? ' (expected JSON, received HTML)' : ' (invalid JSON response)');
+            } else if (looksLikeHtml) {
+              msg = 'Invalid JSON response (received HTML instead of JSON)';
+            } else {
+              msg = 'Invalid JSON response: ' + e.message;
+            }
+            var err = new SyntaxError(msg);
+            if (resp.status > 0) err.status = resp.status;
+            if (resp.url) err.url = resp.url;
+            throw err;
+          }
+        });
       },
       blob: function() { return Promise.resolve({ text: function() { return Promise.resolve(bodyText); } }); },
       clone: function() { return buildResponseObject(raw); },
@@ -1191,7 +1209,7 @@ internal object LnReaderJsBootstrap {
       version: String(instance.version || '0.0.0'),
       icon: String(instance.icon || ''),
       hasParsePage: typeof instance.parsePage === 'function',
-      hasFilters: !!(instance.filters && typeof instance.filters === 'object'),
+      hasFilters: !!(instance.filters && typeof instance.filters === 'object' && Object.keys(instance.filters).length > 0),
     });
   };
 
@@ -1259,6 +1277,17 @@ internal object LnReaderJsBootstrap {
     }
     return base;
   }
+
+  global.__getFilters = function() {
+    try {
+      var rawFilters = (global.__plugin && global.__plugin.filters && typeof global.__plugin.filters === 'object')
+        ? cloneFilterValue(global.__plugin.filters, 0)
+        : {};
+      return JSON.stringify({ __ok: true, data: rawFilters });
+    } catch (err) {
+      return wrapError(err);
+    }
+  };
 
   global.__invokePopular = async function(pageNo, showLatest, filtersJson) {
     try {

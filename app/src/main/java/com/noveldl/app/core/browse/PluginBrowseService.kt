@@ -5,6 +5,7 @@ import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
 import com.noveldl.app.core.plugin.model.SourceNovel
@@ -66,10 +67,18 @@ class PluginBrowseService @Inject constructor(
     suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
         installedPluginDao.getById(pluginId)
 
+    suspend fun fetchPluginFilters(
+        pluginId: String,
+    ): Result<List<PluginFilterDefinition>> = runSuspendCatching("getFilters($pluginId)") {
+        val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
+        jsRuntime.getPluginFilters(pluginId = pluginId, scriptCode = script)
+    }
+
     suspend fun fetchPopularNovels(
         pluginId: String,
         pageNo: Int,
         showLatest: Boolean,
+        filtersJson: String? = null,
     ): Result<List<NovelItem>> = runSuspendCatching("popularNovels($pluginId, p=$pageNo)") {
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
@@ -78,7 +87,10 @@ class PluginBrowseService @Inject constructor(
             pluginId = pluginId,
             scriptCode = script,
             pageNo = pageNo,
-            options = PopularNovelsOptions(showLatestNovels = showLatest),
+            options = PopularNovelsOptions(
+                showLatestNovels = showLatest,
+                filtersJson = filtersJson,
+            ),
         )
         raw.map { normalizeNovelItem(it, plugin.site) }
     }

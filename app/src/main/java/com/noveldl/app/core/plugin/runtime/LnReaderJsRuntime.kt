@@ -6,6 +6,8 @@ import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import com.noveldl.app.core.network.UserAgentProvider
 import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PluginFilterCodec
+import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginMetadata
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
@@ -23,6 +25,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -139,6 +142,13 @@ class LnReaderJsRuntime(
         scriptCode: String,
     ): PluginMetadata = openSession(pluginId, scriptCode, timeoutMs = INSPECT_TIMEOUT_MS).use {
         it.metadata
+    }
+
+    suspend fun getPluginFilters(
+        pluginId: String,
+        scriptCode: String,
+    ): List<PluginFilterDefinition> = openSession(pluginId, scriptCode, timeoutMs = INSPECT_TIMEOUT_MS).use {
+        it.getFilters()
     }
 
     suspend fun popularNovels(
@@ -289,6 +299,17 @@ class PluginSession internal constructor(
         timeoutMs = timeoutMs,
     )
 
+    suspend fun getFilters(
+        timeoutMs: Long = LnReaderJsRuntime.INSPECT_TIMEOUT_MS,
+    ): List<PluginFilterDefinition> {
+        if (!metadata.hasFilters) return emptyList()
+        val rawFilters = invokeEnvelope<JsonObject>(
+            expression = "__getFilters()",
+            timeoutMs = timeoutMs,
+        )
+        return PluginFilterCodec.parseDefinitions(rawFilters)
+    }
+
     private suspend inline fun <reified T> invokeEnvelope(
         expression: String,
         timeoutMs: Long,
@@ -297,16 +318,18 @@ class PluginSession internal constructor(
         withContext(dispatcher) {
             withTimeout(timeoutMs) {
                 fetchBridge.clearLastChallenge()
+                fetchBridge.clearLastHttpError()
                 try {
                     val raw = quickJs.evaluate<String>(expression, filename = "${metadata.id}-call.js")
                     val envelope = json.decodeFromString<JsEnvelope>(raw)
                     if (envelope.__error || !envelope.__ok) {
                         val challenge = fetchBridge.consumeLastChallenge()
+                        val httpError = fetchBridge.consumeLastHttpError()
                         val initial = PluginRuntimeException(
                             message = envelope.message ?: "Plugin execution failed",
                             code = envelope.code,
                             httpStatus = envelope.status,
-                            url = envelope.url ?: challenge?.url,
+                            url = envelope.url ?: challenge?.url ?: httpError?.url,
                             jsStack = envelope.stack,
                         )
                         if (!initial.isCloudflareChallenge && challenge != null) {
@@ -316,6 +339,15 @@ class PluginSession internal constructor(
                                 httpStatus = challenge.httpStatus,
                                 url = challenge.url,
                                 cause = initial,
+                            )
+                        }
+                        if (httpError != null && initial.httpStatus == null) {
+                            throw PluginRuntimeException(
+                                message = appendHttpStatusHint(initial.message.orEmpty(), httpError),
+                                code = initial.code,
+                                httpStatus = httpError.status,
+                                url = initial.url ?: httpError.url,
+                                jsStack = initial.jsStack,
                             )
                         }
                         throw initial
@@ -337,6 +369,7 @@ class PluginSession internal constructor(
                     throw e
                 } catch (e: QuickJsException) {
                     val challenge = fetchBridge.consumeLastChallenge()
+                    val httpError = fetchBridge.consumeLastHttpError()
                     if (challenge != null) {
                         throw PluginRuntimeException(
                             message = "Cloudflare verification required (${challenge.reason}).",
@@ -348,17 +381,39 @@ class PluginSession internal constructor(
                     }
                     val (summaryMessage, extractedJsStack) = splitQuickJsMessage(e.message)
                     throw PluginRuntimeException(
-                        message = summaryMessage,
+                        message = if (httpError != null) {
+                            appendHttpStatusHint(summaryMessage, httpError)
+                        } else {
+                            summaryMessage
+                        },
+                        httpStatus = httpError?.status,
+                        url = httpError?.url,
                         jsStack = extractedJsStack,
                         cause = e,
                     )
                 } finally {
                     fetchBridge.clearLastChallenge()
+                    fetchBridge.clearLastHttpError()
                     // Release DOM documents parsed during this call to keep heap usage bounded.
                     domBridge.clear()
                 }
             }
         }
+    }
+
+    private fun appendHttpStatusHint(message: String, httpError: HttpErrorSignal): String {
+        val statusCodeStr = httpError.status.toString()
+        val trimmed = message.trim()
+        if (trimmed.contains(statusCodeStr)) return trimmed
+        val statusLabel = buildString {
+            append("HTTP ")
+            append(httpError.status)
+            if (httpError.statusText.isNotBlank()) {
+                append(' ')
+                append(httpError.statusText.trim())
+            }
+        }
+        return if (trimmed.isEmpty()) statusLabel else "$trimmed ($statusLabel)"
     }
 
     private fun encodeNullable(value: String?): String =

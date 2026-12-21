@@ -47,6 +47,12 @@ internal data class NativeFetchResponse(
     val error: String? = null,
 )
 
+internal data class HttpErrorSignal(
+    val url: String,
+    val status: Int,
+    val statusText: String,
+)
+
 /**
  * Bridges LNReader plugin `@libs/fetch` (`fetchApi`, `fetchText`) and global `fetch`
  * requests to [OkHttpClient] with scheme validation, charset decoding, and default headers.
@@ -58,12 +64,19 @@ internal class JsRuntimeFetchBridge(
 ) {
     private val bridgeJson = Json(json) { encodeDefaults = true }
     private val lastChallenge = AtomicReference<ChallengeSignal?>(null)
+    private val lastHttpError = AtomicReference<HttpErrorSignal?>(null)
 
     fun clearLastChallenge() {
         lastChallenge.set(null)
     }
 
     fun consumeLastChallenge(): ChallengeSignal? = lastChallenge.getAndSet(null)
+
+    fun clearLastHttpError() {
+        lastHttpError.set(null)
+    }
+
+    fun consumeLastHttpError(): HttpErrorSignal? = lastHttpError.getAndSet(null)
 
     suspend fun execute(requestJson: String): String = withContext(Dispatchers.IO) {
         val req = try {
@@ -167,6 +180,17 @@ internal class JsRuntimeFetchBridge(
                     responseHeaders[name.lowercase()] = response.headers.values(name).joinToString(", ")
                 }
                 val finalUrl = response.request.url.toString()
+                if (!response.isSuccessful && response.code >= 400) {
+                    lastHttpError.set(
+                        HttpErrorSignal(
+                            url = finalUrl,
+                            status = response.code,
+                            statusText = response.message,
+                        ),
+                    )
+                } else if (response.isSuccessful) {
+                    lastHttpError.set(null)
+                }
                 CloudflareDetector.detectChallenge(
                     url = finalUrl,
                     statusCode = response.code,

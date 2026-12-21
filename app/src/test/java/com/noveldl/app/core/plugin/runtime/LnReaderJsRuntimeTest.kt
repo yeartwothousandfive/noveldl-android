@@ -1,6 +1,9 @@
 package com.noveldl.app.core.plugin.runtime
 
 import com.noveldl.app.core.network.StaticUserAgentProvider
+import com.noveldl.app.core.plugin.model.PluginFilterCodec
+import com.noveldl.app.core.plugin.model.PluginFilterDefinition
+import com.noveldl.app.core.plugin.model.PluginFilterValue
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
@@ -584,5 +587,148 @@ class LnReaderJsRuntimeTest {
         )
         assertTrue("Expected non-blank JS stack trace", !thrown.jsStack.isNullOrBlank())
         assertTrue("Expected JS frame in stack trace", thrown.jsStack!!.contains("popularNovels"))
+    }
+
+    @Test
+    fun responseJsonOnHtml404AllowsPluginTryCatchAndIncludesHttpStatus() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when (request.path) {
+                    "/trending?page=1" -> MockResponse()
+                        .setResponseCode(404)
+                        .setHeader("Content-Type", "text/html; charset=utf-8")
+                        .setBody("<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>")
+
+                    "/genre/fantasy/1" -> MockResponse()
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"stories":[{"title":"Chronicles of Mist","id":"42"}]}""")
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        // Mirrors compiled TypeScript __awaiter/try-catch around response.json() plus genre picker filter.
+        val pluginScript = """
+            const { fetchApi } = require('@libs/fetch');
+            const { FilterTypes } = require('@libs/filterInputs');
+
+            class GenreCatalogPlugin {
+              constructor() {
+                this.id = 'genre-catalog';
+                this.name = 'Genre Catalog';
+                this.version = '1.0.0';
+                this.site = '$baseUrl';
+                this.icon = '';
+                this.filters = {
+                  genres: {
+                    type: FilterTypes.Picker,
+                    label: 'Genre',
+                    value: '',
+                    options: [
+                      { label: 'Fantasy', value: 'fantasy' },
+                      { label: 'Mystery', value: 'mystery' },
+                    ],
+                  },
+                };
+              }
+
+              async popularNovels(pageNo, { filters }) {
+                const genre = filters && filters.genres && filters.genres.value;
+                const url = genre
+                  ? this.site + '/genre/' + genre + '/' + pageNo
+                  : this.site + '/trending?page=' + pageNo;
+                const res = await fetchApi(url);
+                let data;
+                try {
+                  data = await res.json();
+                } catch (_err) {
+                  throw new Error('Failed to load novels, try opening in webview.');
+                }
+                return (data.stories || []).map((s) => ({
+                  name: s.title,
+                  path: 'story/' + s.id,
+                  cover: '',
+                }));
+              }
+            }
+
+            exports.default = new GenreCatalogPlugin();
+        """.trimIndent()
+
+        runtime.openSession("genre-catalog", pluginScript).use { session ->
+            // 1. Default route returns HTML 404; plugin's catch block must execute cleanly and HTTP 404 is attached.
+            var thrown: PluginRuntimeException? = null
+            try {
+                session.popularNovels(1)
+            } catch (e: PluginRuntimeException) {
+                thrown = e
+            }
+            assertTrue("Expected PluginRuntimeException", thrown != null)
+            assertEquals(404, thrown!!.httpStatus)
+            assertEquals("$baseUrl/trending?page=1", thrown.url)
+            assertTrue(
+                "Expected plugin catch message with HTTP 404 hint, got: ${thrown.message}",
+                thrown.message!!.contains("Failed to load novels") && thrown.message!!.contains("HTTP 404"),
+            )
+
+            // 2. Reading plugin filters and applying a Picker override switches to the working genre endpoint.
+            val defs = session.getFilters()
+            assertEquals(1, defs.size)
+            val genreDef = defs.first() as PluginFilterDefinition.Picker
+            assertEquals("genres", genreDef.key)
+            assertEquals("", genreDef.defaultValue)
+
+            val filterValues = PluginFilterCodec.defaultValues(defs) +
+                ("genres" to PluginFilterValue.Text("fantasy"))
+            val filtersJson = PluginFilterCodec.toFiltersJson(defs, filterValues)
+            val novels = session.popularNovels(1, PopularNovelsOptions(filtersJson = filtersJson))
+            assertEquals(1, novels.size)
+            assertEquals("Chronicles of Mist", novels[0].name)
+        }
+    }
+
+    @Test
+    fun uncaughtResponseJsonOnHtml404SurfacesHttpStatusAndHtmlHint() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return MockResponse()
+                    .setResponseCode(404)
+                    .setHeader("Content-Type", "text/html")
+                    .setBody("<html><body>Not found</body></html>")
+            }
+        }
+
+        val pluginScript = """
+            const { fetchApi } = require('@libs/fetch');
+            exports.default = {
+              id: 'uncaught-json',
+              name: 'Uncaught Json',
+              version: '1.0.0',
+              site: '$baseUrl',
+              icon: '',
+              async popularNovels() {
+                const res = await fetchApi(this.site + '/missing');
+                return await res.json();
+              },
+            };
+        """.trimIndent()
+
+        var thrown: PluginRuntimeException? = null
+        try {
+            runtime.popularNovels("uncaught-json", pluginScript, pageNo = 1)
+        } catch (e: PluginRuntimeException) {
+            thrown = e
+        }
+
+        assertTrue("Expected PluginRuntimeException", thrown != null)
+        assertEquals(404, thrown!!.httpStatus)
+        assertEquals("$baseUrl/missing", thrown.url)
+        assertTrue(
+            "Expected HTTP 404 HTML hint, got: ${thrown.message}",
+            thrown.message!!.contains("HTTP 404") && thrown.message!!.contains("HTML"),
+        )
     }
 }
