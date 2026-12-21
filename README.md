@@ -12,6 +12,8 @@ Fast multi-part downloads · One-tap new chapter updates · Clean EPUB formattin
 &nbsp;
 [![License: MIT](https://img.shields.io/badge/Free%20%26%20Open%20Source-MIT-25424B?style=for-the-badge)](LICENSE)
 
+<sub>Inspired by <a href="https://github.com/lncrawl/lightnovel-crawler">lncrawler</a></sub>
+
 </div>
 
 <br />
@@ -187,6 +189,13 @@ NovelDL is built with **Kotlin 2.1**, **Jetpack Compose (Material 3)**, **Hilt**
 - `ui/*` — Jetpack Compose Material 3 screens (`browse`, `source`, `novel`, `queue`, `plugins`, `settings`, `logs`, `webview`, `navigation`).
 
 </details>
+
+---
+
+## Acknowledgements
+
+- Inspired by [**lncrawler (`lightnovel-crawler`)**](https://github.com/lncrawl/lightnovel-crawler) — bringing the convenience of web-novel-to-EPUB downloading to a native Android app.
+- Built to work with community [**LNReader-compatible plugins**](https://github.com/lnreader/lnreader-plugins).
 
 ---
 
