@@ -49,4 +49,18 @@ class AppPreferencesValidationTest {
         val custom = UserSettings(customUserAgent = "  CustomAgent/1.0  ")
         assertEquals("CustomAgent/1.0", custom.effectiveUserAgent)
     }
+
+    @Test
+    fun toDesktopUserAgent_convertsMobileAndPreservesDesktopAgents() {
+        assertEquals(
+            UserSettings.DESKTOP_USER_AGENT,
+            UserSettings.toDesktopUserAgent(UserSettings.DEFAULT_USER_AGENT),
+        )
+        assertEquals(
+            UserSettings.DESKTOP_USER_AGENT,
+            UserSettings.toDesktopUserAgent("   "),
+        )
+        val customDesktop = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        assertEquals(customDesktop, UserSettings.toDesktopUserAgent(customDesktop))
+    }
 }

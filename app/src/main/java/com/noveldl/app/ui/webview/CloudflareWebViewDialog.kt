@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -53,6 +55,7 @@ import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.CloudflareDetector
 import com.noveldl.app.core.network.PersistentCookieJar
 import com.noveldl.app.core.network.UserAgentProvider
+import com.noveldl.app.core.preferences.UserSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
@@ -65,6 +68,9 @@ class CloudflareWebViewViewModel @Inject constructor(
 
     val userAgent: String
         get() = userAgentProvider.currentUserAgent()
+
+    val desktopUserAgent: String
+        get() = UserSettings.toDesktopUserAgent(userAgent)
 
     fun syncCookiesFromWebView(urls: List<String>): Boolean {
         val cookieManager = CookieManager.getInstance()
@@ -106,6 +112,7 @@ fun CloudflareWebViewDialog(
     var pageTitle by remember(title) { mutableStateOf(title) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var clearanceReady by remember { mutableStateOf(false) }
+    var desktopMode by remember(initialUrl) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
@@ -158,6 +165,42 @@ fun CloudflareWebViewDialog(
                         }
                     },
                     actions = {
+                        IconToggleButton(
+                            checked = desktopMode,
+                            onCheckedChange = { enabled ->
+                                desktopMode = enabled
+                                webViewRef?.let { view ->
+                                    view.settings.userAgentString = if (enabled) {
+                                        viewModel.desktopUserAgent
+                                    } else {
+                                        viewModel.userAgent
+                                    }
+                                    val targetUrl = NovelUrlMatcher.normalizeInputUrl(
+                                        view.url ?: currentUrl,
+                                    )?.toString()
+                                        ?: NovelUrlMatcher.normalizeInputUrl(initialUrl)?.toString()
+                                    if (targetUrl != null) {
+                                        view.loadUrl(targetUrl)
+                                    } else {
+                                        view.reload()
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DesktopWindows,
+                                contentDescription = if (desktopMode) {
+                                    "Switch to mobile view"
+                                } else {
+                                    "Switch to desktop view"
+                                },
+                                tint = if (desktopMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
                         IconButton(onClick = { webViewRef?.reload() }) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
@@ -221,10 +264,18 @@ fun CloudflareWebViewDialog(
                             },
                         )
                         Text(
-                            text = if (clearanceReady) {
-                                "Verification cookie detected! Tap Apply to retry."
-                            } else {
-                                "Complete any Cloudflare check or login below, then tap Apply."
+                            text = when {
+                                clearanceReady && desktopMode ->
+                                    "Cookie detected in Desktop view. For Cloudflare checks, switch back to mobile view so downloads match."
+
+                                clearanceReady ->
+                                    "Verification cookie detected! Tap Apply to retry."
+
+                                desktopMode ->
+                                    "Desktop view active. Switch back to mobile view if a Cloudflare check needs to sync with downloads."
+
+                                else ->
+                                    "Complete any Cloudflare check or login below, then tap Apply."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (clearanceReady) {
