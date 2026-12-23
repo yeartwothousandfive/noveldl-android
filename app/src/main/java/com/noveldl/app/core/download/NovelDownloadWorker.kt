@@ -125,6 +125,15 @@ class NovelDownloadWorker @AssistedInject constructor(
             return
         }
 
+        val plugin = pluginRepositoryManager.getInstalledPlugin(initialJob.pluginId)
+            ?: run {
+                failJob(
+                    job = initialJob,
+                    message = "Plugin '${initialJob.pluginId}' is not installed.",
+                )
+                return
+            }
+
         // Verify disk cache integrity for chapters previously marked DOWNLOADED.
         val allChapters = chapterDao.getByJobId(jobId)
         if (allChapters.isEmpty()) {
@@ -162,6 +171,7 @@ class NovelDownloadWorker @AssistedInject constructor(
             val crawlOutcome = crawlPendingChaptersMultiPart(
                 job = initialJob,
                 pluginScript = pluginScript,
+                pluginSignature = plugin.signature,
                 pendingChapters = pendingChapters,
                 initialCompleted = completedCount,
                 requestedParts = clampedParts,
@@ -209,6 +219,7 @@ class NovelDownloadWorker @AssistedInject constructor(
     private suspend fun crawlPendingChaptersMultiPart(
         job: DownloadJobEntity,
         pluginScript: String,
+        pluginSignature: String? = null,
         pendingChapters: List<DownloadChapterEntity>,
         initialCompleted: Int,
         requestedParts: Int,
@@ -356,6 +367,7 @@ class NovelDownloadWorker @AssistedInject constructor(
                                         val activeSession = session ?: jsRuntime.openSession(
                                             pluginId = job.pluginId,
                                             scriptCode = pluginScript,
+                                            signature = pluginSignature,
                                         ).also { session = it }
 
                                         val rawHtml = activeSession.parseChapter(chapter.chapterPath)

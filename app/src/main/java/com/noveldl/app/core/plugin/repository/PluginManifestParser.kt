@@ -81,6 +81,7 @@ object PluginManifestParser {
                 iconUrl = item.iconUrl.trim().takeIf { icon ->
                     icon.isEmpty() || icon.toHttpUrlOrNull() != null
                 }.orEmpty(),
+                signature = item.signature,
             )
             val existing = byId[id]
             if (existing == null || PluginVersionComparator.isNewer(cleaned.version, existing.version)) {

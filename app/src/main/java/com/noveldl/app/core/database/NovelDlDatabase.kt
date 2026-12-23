@@ -23,7 +23,7 @@ import com.noveldl.app.core.database.entity.PluginRepositoryEntity
         DownloadJobEntity::class,
         DownloadChapterEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class NovelDlDatabase : RoomDatabase() {
@@ -109,6 +109,20 @@ abstract class NovelDlDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE `download_jobs` ADD COLUMN `parallelParts` INTEGER NOT NULL DEFAULT 3",
+                )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Publisher-signature columns (plan 003). Nullable so existing rows keep
+                // working; unsigned installed plugins cannot be executed until re-installed
+                // from a repository that publishes signatures.
+                db.execSQL(
+                    "ALTER TABLE `available_plugins` ADD COLUMN `signature` TEXT",
+                )
+                db.execSQL(
+                    "ALTER TABLE `installed_plugins` ADD COLUMN `signature` TEXT",
                 )
             }
         }

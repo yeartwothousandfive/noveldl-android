@@ -15,6 +15,7 @@ data class InstalledPluginEntity(
     val scriptPath: String,
     val sourceRepoId: Long? = null,
     val sourceUrl: String? = null,
+    val signature: String? = null,
     val isLocalImport: Boolean = false,
     val installedAt: Long,
     val updatedAt: Long,

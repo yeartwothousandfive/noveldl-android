@@ -30,6 +30,7 @@ object DatabaseModule {
         .addMigrations(
             NovelDlDatabase.MIGRATION_1_2,
             NovelDlDatabase.MIGRATION_2_3,
+            NovelDlDatabase.MIGRATION_3_4,
         )
         .build()
 

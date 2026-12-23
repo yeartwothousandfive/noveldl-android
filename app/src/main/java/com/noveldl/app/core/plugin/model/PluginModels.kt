@@ -19,6 +19,7 @@ data class PluginManifestItem(
     val customJs: String? = null,
     @SerialName("customCSS")
     val customCss: String? = null,
+    val signature: String? = null,
 )
 
 @Serializable

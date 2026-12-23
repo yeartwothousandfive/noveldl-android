@@ -53,6 +53,9 @@ class PluginRepositoryManager @Inject constructor(
 
     fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> = installedPluginDao.observeAll()
 
+    suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
+        installedPluginDao.getById(pluginId)
+
     suspend fun addRepository(
         rawUrl: String,
         customName: String? = null,
@@ -93,6 +96,7 @@ class PluginRepositoryManager @Inject constructor(
                 iconUrl = item.iconUrl,
                 customJs = item.customJs,
                 customCss = item.customCss,
+                signature = item.signature,
             )
         }
         availablePluginDao.replaceForRepo(insertedId, entities)
@@ -127,6 +131,7 @@ class PluginRepositoryManager @Inject constructor(
                     iconUrl = item.iconUrl,
                     customJs = item.customJs,
                     customCss = item.customCss,
+                    signature = item.signature,
                 )
             }
             availablePluginDao.replaceForRepo(repo.id, entities)
@@ -173,8 +178,15 @@ class PluginRepositoryManager @Inject constructor(
 
     suspend fun installPlugin(plugin: AvailablePluginEntity): Result<InstalledPluginEntity> =
         runCatching {
+            require(plugin.signature.isNotBlank()) {
+                "Plugin script is not signed by a trusted publisher"
+            }
             val scriptCode = downloadText(plugin.url, PluginScriptStorage.MAX_SCRIPT_BYTES)
-            val metadata = jsRuntime.inspectPlugin(plugin.pluginId, scriptCode)
+            val metadata = jsRuntime.inspectPlugin(
+                plugin.pluginId,
+                scriptCode,
+                signature = plugin.signature,
+            )
 
             val savedFile = withContext(Dispatchers.IO) {
                 scriptStorage.saveScript(plugin.pluginId, scriptCode)
@@ -192,6 +204,7 @@ class PluginRepositoryManager @Inject constructor(
                 scriptPath = savedFile.absolutePath,
                 sourceRepoId = plugin.repoId,
                 sourceUrl = plugin.url,
+                signature = plugin.signature,
                 isLocalImport = false,
                 installedAt = existing?.installedAt ?: now,
                 updatedAt = now,
@@ -227,7 +240,14 @@ class PluginRepositoryManager @Inject constructor(
             .trim()
             .ifEmpty { "local-plugin-${System.currentTimeMillis()}" }
 
-        val metadata = jsRuntime.inspectPlugin(fallbackId, rawScript)
+        // Local imports are an explicit user action — escape hatch for locally developed
+        // plugins: signature verification is skipped here and skipped only here. Everything
+        // installed from a repository must carry a valid publisher signature.
+        logger.w(
+            "Plugins",
+            "Importing unsigned local plugin '$fileName' — signature verification skipped.",
+        )
+        val metadata = jsRuntime.inspectPlugin(fallbackId, rawScript, allowUnsigned = true)
         val pluginId = metadata.id.trim().ifEmpty { fallbackId }
         val pluginName = metadata.name.trim().ifEmpty { pluginId }
         val pluginSite = metadata.site.trim()
