@@ -1,7 +1,5 @@
 package com.noveldl.app.core.network
 
-import android.content.Context
-import android.content.SharedPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -65,30 +63,6 @@ class InMemoryCookiePersistence : CookiePersistence {
     }
 }
 
-class SharedPreferencesCookiePersistence(
-    context: Context,
-    private val json: Json,
-) : CookiePersistence {
-    private val prefs: SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-    override fun load(): List<StoredCookie> {
-        val raw = prefs.getString(KEY_COOKIES, null) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<StoredCookie>>(raw) }
-            .getOrDefault(emptyList())
-    }
-
-    override fun save(cookies: List<StoredCookie>) {
-        val encoded = json.encodeToString(cookies)
-        prefs.edit().putString(KEY_COOKIES, encoded).apply()
-    }
-
-    companion object {
-        private const val PREFS_NAME = "noveldl_cookies"
-        private const val KEY_COOKIES = "cookies_json"
-    }
-}
-
 /**
  * Thread-safe persistent [CookieJar] shared between OkHttp plugin requests
  * and the in-app WebView Cloudflare verification helper.
@@ -137,6 +111,10 @@ class PersistentCookieJar(
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         synchronized(lock) {
             val now = clock()
+            // Partition cookies by (approximate) registrable domain so cookies from one
+            // source are never attached to another source's requests (no cross-source
+            // session/cf_clearance exfiltration).
+            val urlPartition = registrableDomain(url.host)
             var removedExpired = false
             val matching = mutableListOf<Cookie>()
             val iterator = cookies.entries.iterator()
@@ -146,7 +124,7 @@ class PersistentCookieJar(
                 if (cookie.expiresAt <= now) {
                     iterator.remove()
                     removedExpired = true
-                } else if (cookie.matches(url)) {
+                } else if (registrableDomain(cookie.domain) == urlPartition && cookie.matches(url)) {
                     matching += cookie
                 }
             }
@@ -241,6 +219,20 @@ class PersistentCookieJar(
         path = path,
         name = name,
     )
+
+    /**
+     * Approximates the registrable domain (eTLD+1) without a public-suffix list: the last
+     * two labels for domain-like hosts, the full host for IP addresses. Used to partition
+     * cookies so one source cannot read another source's cookies.
+     */
+    private fun registrableDomain(host: String): String {
+        val labels = host.lowercase().split('.').filter { it.isNotEmpty() }
+        return if (labels.size >= 2 && labels.any { !it.all { it.isDigit() } }) {
+            labels.takeLast(2).joinToString(".")
+        } else {
+            host.lowercase()
+        }
+    }
 
     companion object {
         private const val DEFAULT_WEBVIEW_COOKIE_TTL_MS = 24L * 60L * 60L * 1000L

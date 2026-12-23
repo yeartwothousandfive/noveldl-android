@@ -30,10 +30,22 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideCookieCrypto(): CookieCrypto = AndroidKeystoreCookieCrypto()
+
+    @Provides
+    @Singleton
     fun provideCookiePersistence(
         @ApplicationContext context: Context,
         json: Json,
-    ): CookiePersistence = SharedPreferencesCookiePersistence(context, json)
+        crypto: CookieCrypto,
+    ): CookiePersistence = EncryptedCookiePersistence(
+        prefs = context.getSharedPreferences(
+            EncryptedCookiePersistence.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        ),
+        json = json,
+        crypto = crypto,
+    )
 
     @Provides
     @Singleton
