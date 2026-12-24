@@ -364,7 +364,6 @@ internal object LnReaderJsBootstrap {
     PublishingFinished: 'Publishing Finished',
     Cancelled: 'Cancelled',
     OnHiatus: 'On Hiatus',
-    STUB: 'STUB',
     Inactive: 'Inactive',
   };
 
