@@ -12,8 +12,17 @@ enum class DownloadChapterStatus {
     ;
 
     companion object {
-        fun fromStored(value: String?): DownloadChapterStatus =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: PENDING
+        fun fromStored(value: String?): DownloadChapterStatus {
+            val result = entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+            return when {
+                result != null -> result
+                value != null -> {
+                    android.util.Log.w("NovelDL-DB", "Unknown DownloadChapterStatus: $value")
+                    throw IllegalStateException("Unknown DownloadChapterStatus: $value")
+                }
+                else -> PENDING
+            }
+        }
     }
 }
 

@@ -23,8 +23,17 @@ enum class DownloadJobStatus {
         get() = this == COMPLETED || this == CANCELLED
 
     companion object {
-        fun fromStored(value: String?): DownloadJobStatus =
-            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: FAILED
+        fun fromStored(value: String?): DownloadJobStatus {
+            val result = entries.firstOrNull { it.name.equals(value, ignoreCase = true) }
+            return when {
+                result != null -> result
+                value != null -> {
+                    android.util.Log.w("NovelDL-DB", "Unknown DownloadJobStatus: $value")
+                    throw IllegalStateException("Unknown DownloadJobStatus: $value")
+                }
+                else -> FAILED
+            }
+        }
     }
 }
 
