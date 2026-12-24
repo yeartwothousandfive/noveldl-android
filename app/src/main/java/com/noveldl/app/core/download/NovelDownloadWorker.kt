@@ -2,6 +2,7 @@ package com.noveldl.app.core.download
 
 import android.content.Context
 import androidx.hilt.work.HiltWorker
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.ListenableWorker.Result as WorkResult
 import androidx.work.WorkerParameters

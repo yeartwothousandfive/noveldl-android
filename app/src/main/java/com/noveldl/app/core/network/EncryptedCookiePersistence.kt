@@ -1,7 +1,9 @@
 package com.noveldl.app.core.network
 
 import android.content.SharedPreferences
-import kotlinx.serialization.Json
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /**
  * Persists [StoredCookie] JSON encrypted at rest through [CookieCrypto], backed by a regular

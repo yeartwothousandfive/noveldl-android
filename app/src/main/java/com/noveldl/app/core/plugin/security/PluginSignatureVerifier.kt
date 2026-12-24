@@ -43,7 +43,7 @@ class PluginSignatureVerifier internal constructor(
                 update(scriptCode.toByteArray(Charsets.UTF_8))
             }
             sig.verify(Base64.getDecoder().decode(signature))
-        }.getOrFalse()
+        }.getOrDefault(false)
     }
 
     companion object {
@@ -58,7 +58,7 @@ class PluginSignatureVerifier internal constructor(
  */
 object EmbeddedPublisherKeys {
     // ECDSA P-256 (secp256r1), X.509 SubjectPublicKeyInfo, PEM encoded.
-    const val PUBLIC_KEY_PEM = """
+    val PUBLIC_KEY_PEM = """
         -----BEGIN PUBLIC KEY-----
         MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE23tucZVtop7M3ooTHUpd1BLf583A
         qadY2lhRAMAQzGhhhaEYrOydkj76P+nQFsjm6utN0BWSrKJ7wU4yuPPmNQ==
@@ -75,7 +75,7 @@ object EmbeddedPublisherKeys {
                 .filter { !it.isWhitespace() }
         )
         KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
-    }.getOrThrow {
-        IllegalStateException("Embedded publisher public key is invalid.")
+    }.getOrElse {
+        throw IllegalStateException("Embedded publisher public key is invalid.", it)
     }
 }

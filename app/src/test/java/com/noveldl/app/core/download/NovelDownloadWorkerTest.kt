@@ -9,7 +9,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.rules.TemporaryFolder
 import java.util.concurrent.atomic.AtomicInteger
-import ktx.runCatching
 
 /**
  * Characterization test for the chapter store step in [NovelDownloadWorker]: the

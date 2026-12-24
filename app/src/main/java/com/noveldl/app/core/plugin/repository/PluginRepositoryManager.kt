@@ -178,14 +178,13 @@ class PluginRepositoryManager @Inject constructor(
 
     suspend fun installPlugin(plugin: AvailablePluginEntity): Result<InstalledPluginEntity> =
         runCatching {
-            require(plugin.signature.isNotBlank()) {
-                "Plugin script is not signed by a trusted publisher"
-            }
+            val signature = plugin.signature?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("Plugin script is not signed by a trusted publisher")
             val scriptCode = downloadText(plugin.url, PluginScriptStorage.MAX_SCRIPT_BYTES)
             val metadata = jsRuntime.inspectPlugin(
                 plugin.pluginId,
                 scriptCode,
-                signature = plugin.signature,
+                signature = signature,
             )
 
             val savedFile = withContext(Dispatchers.IO) {

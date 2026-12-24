@@ -2,10 +2,11 @@ package com.noveldl.app.core.network
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Base64
 import java.security.KeyStore
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,9 +25,6 @@ import javax.inject.Singleton
  */
 @Singleton
 class AndroidKeystoreCookieCrypto @Inject constructor() : CookieCrypto {
-    private const val KEY_ALIAS = "noveldl_cookie_v1"
-    private const val IV_SIZE_BYTES = 12
-
     private val keyStore: KeyStore by lazy {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     }
@@ -76,5 +74,10 @@ class AndroidKeystoreCookieCrypto @Inject constructor() : CookieCrypto {
         val key = generator.generateKey()
         keyStore.setEntry(KEY_ALIAS, KeyStore.SecretKeyEntry(key), null)
         return key
+    }
+
+    private companion object {
+        const val KEY_ALIAS = "noveldl_cookie_v1"
+        const val IV_SIZE_BYTES = 12
     }
 }
