@@ -93,7 +93,8 @@ object LogRedactor {
 
 /**
  * Pure thread-safe in-memory log buffer backing [AppLogger], designed for easy JVM unit testing.
- * By default retains full logs with no entry cap unless a finite [maxEntries] limit is provided.
+ * Retains at most [maxEntries] entries, dropping the oldest once the cap is reached.
+ * [AppLogger] constructs the buffer with [DEFAULT_MAX_ENTRIES] by default.
  */
 class AppLogBuffer(
     private val maxEntries: Int = UNLIMITED_ENTRIES,
@@ -188,7 +189,11 @@ class AppLogBuffer(
 
     companion object {
         const val UNLIMITED_ENTRIES = Int.MAX_VALUE
-        const val DEFAULT_MAX_ENTRIES = UNLIMITED_ENTRIES
+        // Finite in-memory cap so long-running downloads/extended sessions cannot
+        // grow the buffer without bound and OOM the process. Oldest entries are
+        // dropped first by [AppLogBuffer.append]; persist logs via writeExportFile
+        // before they are evicted if long-term retention is needed.
+        const val DEFAULT_MAX_ENTRIES = 2000
 
         val TIMESTAMP_FMT: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)

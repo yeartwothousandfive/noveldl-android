@@ -94,6 +94,27 @@ cf_clearance=another_secret_token; path=/"""
     }
 
     @Test
+    fun defaultMaxEntriesIsFiniteCap() {
+        assertEquals(2000, AppLogBuffer.DEFAULT_MAX_ENTRIES)
+        assertTrue(AppLogBuffer.DEFAULT_MAX_ENTRIES < AppLogBuffer.UNLIMITED_ENTRIES)
+    }
+
+    @Test
+    fun cappedBufferDropsOldestEntriesOnceLimitIsReached() {
+        val buffer = AppLogBuffer(maxEntries = 2000)
+        val t0 = Instant.parse("2026-12-20T00:00:00.000Z")
+        val total = 2500
+        for (i in 1..total) {
+            buffer.append(LogLevel.DEBUG, "HTTP", "entry #$i", timestamp = t0.plusMillis(i.toLong()))
+        }
+
+        val entries = buffer.entries.value
+        assertEquals(2000, entries.size)
+        assertEquals("entry #501", entries.first().message)
+        assertEquals("entry #2500", entries.last().message)
+    }
+
+    @Test
     fun defaultBufferRecordsFullLogsWithoutCappingAtOneThousandEntries() {
         val buffer = AppLogBuffer()
         val t0 = Instant.parse("2026-12-20T00:00:00.000Z")
