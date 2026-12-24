@@ -12,7 +12,6 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 |------|-------|-------|----------|--------|------------|--------|
 | 001 | Add pre-commit hooks (lint + unit tests gate local commits) | 1 | P1 | S | — | DONE |
 | 002 | Add AGENTS.md for agent-executed planning | 1 | P1 | S | — | DONE |
-<<<<<<< HEAD
 | 003 | Verify plugin scripts with embedded publisher key before evaluation | 2 | P1 | L | 001 | DONE |
 | 004 | Encrypt cookie jar at rest and partition cookies by source | 2 | P1 | M | 001 | DONE |
 | 005 | Cap the in-memory log buffer (ring buffer, drop-oldest) | 3 | P1 | S | 001 | TODO |
