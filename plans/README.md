@@ -14,10 +14,10 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 002 | Add AGENTS.md for agent-executed planning | 1 | P1 | S | — | DONE |
 | 003 | Verify plugin scripts with embedded publisher key before evaluation | 2 | P1 | L | 001 | DONE |
 | 004 | Encrypt cookie jar at rest and partition cookies by source | 2 | P1 | M | 001 | DONE |
-| 005 | Cap the in-memory log buffer (ring buffer, drop-oldest) | 3 | P1 | S | 001 | TODO |
-| 006 | Make chapter disk write + DB status mark atomic | 3 | P1 | M | 005 | TODO |
-| 007 | Treat unknown Room status strings as non-terminal with warning | 3 | P2 | S | 001 | TODO |
-| 008 | Remove or document the `STUB` NovelStatus value | 3 | P2 | S | 001 | TODO |
+| 005 | Cap the in-memory log buffer (ring buffer, drop-oldest) | 3 | P1 | S | 001 | DONE |
+| 006 | Make chapter disk write + DB status mark atomic | 3 | P1 | M | 005 | DONE |
+| 007 | Treat unknown Room status strings as non-terminal with warning | 3 | P2 | S | 001 | DONE |
+| 008 | Remove or document the `STUB` NovelStatus value | 3 | P2 | S | 001 | DONE |
 | 009 | Characterization tests: NovelDownloadWorker | 4 | P1 | M | 001 | TODO |
 | 010 | Characterization tests: PluginBrowseService | 4 | P1 | M | 001 | TODO |
 | 011 | Room schema migration tests (all five DAOs) | 4 | P1 | M | 001 | TODO |
