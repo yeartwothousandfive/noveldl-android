@@ -57,8 +57,8 @@ private class FakePrefs : SharedPreferences {
     ) = Unit
 
     private class FakeEditor(private val prefs: FakePrefs) : Editor {
-        override fun putString(key: String, value: String): Editor {
-            prefs.values[key] = value
+        override fun putString(key: String, value: String?): Editor {
+            if (value == null) prefs.values.remove(key) else prefs.values[key] = value
             return this
         }
         override fun putBoolean(key: String, value: Boolean): Editor = this
