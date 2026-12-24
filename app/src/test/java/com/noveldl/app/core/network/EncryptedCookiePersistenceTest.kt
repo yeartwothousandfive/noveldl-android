@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.Base64
 import kotlinx.serialization.json.Json
 
 /**
@@ -16,15 +17,11 @@ import kotlinx.serialization.json.Json
  * unit test without the Android Keystore.
  */
 private class ReversibleFakeCrypto : CookieCrypto {
-    override fun encryptToBase64(plaintext: String): String = "enc:${plaintext.length}:$plaintext"
-    override fun decryptFromBase64(ciphertext: String): String {
-        val body = ciphertext.substring("enc:".length)
-        val parts = body.split(':', limit = 2)
-        if (parts.size != 2 || parts[0].toInt() != parts[1].length) {
-            throw IllegalArgumentException("invalid ciphertext")
-        }
-        return parts[1]
-    }
+    override fun encryptToBase64(plaintext: String): String =
+        Base64.getEncoder().encodeToString(plaintext.toByteArray(Charsets.UTF_8))
+
+    override fun decryptFromBase64(ciphertext: String): String =
+        String(Base64.getDecoder().decode(ciphertext), Charsets.UTF_8)
 }
 
 /** Fake [CookieCrypto] whose decryption always fails (legacy plaintext or lost key). */
@@ -132,7 +129,7 @@ class EncryptedCookiePersistenceTest {
         persistence.save(listOf(cookie))
 
         val key = EncryptedCookiePersistence.KEY_COOKIES
-        prefs.values[key] = prefs.values[key]!!.replace("session_token_abc", "tampered")
+        prefs.values[key] = prefs.values[key]!! + "!!!invalid!!!"
         assertTrue("Tampered ciphertext must not be decrypted", persistence.load().isEmpty())
     }
 

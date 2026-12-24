@@ -1,5 +1,6 @@
 package com.noveldl.app.core.network
 
+import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,7 +42,14 @@ class PersistentCookieJarPartitionTest {
         val url1 = "https://a.novel.example.com/chapter/1".toHttpUrl()
         val url2 = "https://b.novel.example.com/chapter/1".toHttpUrl()
 
-        jar.importCookieHeader(url1.toString(), "cf_clearance=shared-cookie")
+        val sharedDomainCookie = Cookie.Builder()
+            .name("cf_clearance")
+            .value("shared-cookie")
+            .domain("novel.example.com")
+            .path("/")
+            .expiresAt(now + 86_400_000)
+            .build()
+        jar.saveFromResponse(url1, listOf(sharedDomainCookie))
 
         assertEquals(1, jar.loadForRequest(url1).size)
         assertEquals(1, jar.loadForRequest(url2).size)
