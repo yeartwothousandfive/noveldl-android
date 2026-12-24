@@ -249,7 +249,7 @@ class AppLogBuffer(
  * crash capture, and `.log` export/share support via `FileProvider`.
  */
 @Singleton
-class AppLogger @Inject constructor(
+open class AppLogger @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val fileLock = Any()
@@ -433,7 +433,11 @@ class AppLogger @Inject constructor(
         }
     }
 
-    private fun logsDir(): File = File(context.filesDir, "logs").apply { mkdirs() }
+    private fun logsDir(): File {
+        val baseDir = runCatching { context.filesDir }.getOrNull()
+            ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp", "noveldl-logs")
+        return File(baseDir, "logs").apply { mkdirs() }
+    }
 
     private fun activeLogFile(): File = File(logsDir(), ACTIVE_LOG_FILENAME)
 

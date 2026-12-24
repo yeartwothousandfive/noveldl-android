@@ -18,10 +18,10 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 006 | Make chapter disk write + DB status mark atomic | 3 | P1 | M | 005 | DONE |
 | 007 | Treat unknown Room status strings as non-terminal with warning | 3 | P2 | S | 001 | DONE |
 | 008 | Remove or document the `STUB` NovelStatus value | 3 | P2 | S | 001 | DONE |
-| 009 | Characterization tests: NovelDownloadWorker | 4 | P1 | M | 001 | TODO |
-| 010 | Characterization tests: PluginBrowseService | 4 | P1 | M | 001 | TODO |
-| 011 | Room schema migration tests (all five DAOs) | 4 | P1 | M | 001 | TODO |
-| 012 | ViewModel/UI-layer tests (all five ViewModels) | 4 | P1 | M | 001 | TODO |
+| 009 | Characterization tests: NovelDownloadWorker | 4 | P1 | M | 001 | DONE |
+| 010 | Characterization tests: PluginBrowseService | 4 | P1 | M | 001 | DONE |
+| 011 | Room schema migration tests (all five DAOs) | 4 | P1 | M | 001 | DONE |
+| 012 | ViewModel/UI-layer tests (all five ViewModels) | 4 | P1 | M | 001 | DONE |
 | 013 | Repository/use-case layer: UI stops importing DAOs/entities | 5 | P1 | M–L | 009, 012 | TODO |
 | 014 | Split NovelDownloadWorker god object into focused classes | 5 | P1 | M | 009, 012 | TODO |
 | 015 | Extract embedded JS from LnReaderJsBootstrap into raw resource | 5 | P2 | S–M | 001 | TODO |

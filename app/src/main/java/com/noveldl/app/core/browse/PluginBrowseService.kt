@@ -55,19 +55,19 @@ data class GlobalSearchPluginUpdate(
  * search, novel detail parsing, and paginated chapter fetching.
  */
 @Singleton
-class PluginBrowseService @Inject constructor(
+open class PluginBrowseService @Inject constructor(
     private val installedPluginDao: InstalledPluginDao,
     private val repositoryManager: PluginRepositoryManager,
     private val jsRuntime: LnReaderJsRuntime,
     private val logger: AppLogger,
 ) {
-    fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> =
+    open fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> =
         installedPluginDao.observeAll()
 
-    suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
+    open suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
         installedPluginDao.getById(pluginId)
 
-    suspend fun fetchPluginFilters(
+    open suspend fun fetchPluginFilters(
         pluginId: String,
     ): Result<List<PluginFilterDefinition>> = runSuspendCatching("getFilters($pluginId)") {
         val plugin = installedPluginDao.getById(pluginId)
@@ -76,7 +76,7 @@ class PluginBrowseService @Inject constructor(
         jsRuntime.getPluginFilters(pluginId = pluginId, scriptCode = script, signature = plugin.signature)
     }
 
-    suspend fun fetchPopularNovels(
+    open suspend fun fetchPopularNovels(
         pluginId: String,
         pageNo: Int,
         showLatest: Boolean,
@@ -95,7 +95,7 @@ class PluginBrowseService @Inject constructor(
      * [onFiltersLoaded] before the catalog network request so filters stay available even
      * if the catalog fetch fails.
      */
-    suspend fun fetchPopularNovelsWithFilters(
+    open suspend fun fetchPopularNovelsWithFilters(
         pluginId: String,
         pageNo: Int,
         showLatest: Boolean,
@@ -134,7 +134,7 @@ class PluginBrowseService @Inject constructor(
         }
     }
 
-    suspend fun searchNovels(
+    open suspend fun searchNovels(
         pluginId: String,
         query: String,
         pageNo: Int,
@@ -158,7 +158,7 @@ class PluginBrowseService @Inject constructor(
      * Searches across all [plugins] concurrently with bounded parallelism, streaming updates
      * as each source starts and completes.
      */
-    fun searchAcrossPlugins(
+    open fun searchAcrossPlugins(
         plugins: List<InstalledPluginEntity>,
         query: String,
     ): Flow<GlobalSearchPluginUpdate> = channelFlow {
@@ -193,7 +193,7 @@ class PluginBrowseService @Inject constructor(
         }
     }
 
-    suspend fun fetchNovelDetails(
+    open suspend fun fetchNovelDetails(
         pluginId: String,
         novelPath: String,
     ): Result<LoadedNovelDetail> = runSuspendCatching("parseNovel($pluginId)") {
@@ -227,7 +227,7 @@ class PluginBrowseService @Inject constructor(
      * Fetches paginated chapters (`startPage..totalPages`) inside a single QuickJS session,
      * invoking [onPageLoaded] after each page so UI progress updates incrementally.
      */
-    suspend fun fetchChapterPages(
+    open suspend fun fetchChapterPages(
         pluginId: String,
         novelPath: String,
         startPage: Int,

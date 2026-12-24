@@ -89,9 +89,12 @@ data class UserSettings(
 }
 
 @Singleton
-class AppPreferences @Inject constructor(
-    @ApplicationContext private val context: Context,
+open class AppPreferences(
+    private val dataStore: DataStore<Preferences>,
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context.novelDlDataStore)
+
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
@@ -102,7 +105,7 @@ class AppPreferences @Inject constructor(
         val CUSTOM_USER_AGENT = stringPreferencesKey("custom_user_agent")
     }
 
-    val settings: Flow<UserSettings> = context.novelDlDataStore.data.map { prefs ->
+    open val settings: Flow<UserSettings> = dataStore.data.map { prefs ->
         UserSettings(
             themeMode = ThemeMode.fromStored(prefs[Keys.THEME_MODE]),
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
@@ -120,34 +123,34 @@ class AppPreferences @Inject constructor(
         )
     }
 
-    suspend fun setThemeMode(mode: ThemeMode) {
-        context.novelDlDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    open suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
-    suspend fun setDynamicColor(enabled: Boolean) {
-        context.novelDlDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    open suspend fun setDynamicColor(enabled: Boolean) {
+        dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 
-    suspend fun setRequestDelayMs(delayMs: Long) {
+    open suspend fun setRequestDelayMs(delayMs: Long) {
         val clamped = UserSettings.clampRequestDelayMs(delayMs)
-        context.novelDlDataStore.edit { it[Keys.REQUEST_DELAY_MS] = clamped }
+        dataStore.edit { it[Keys.REQUEST_DELAY_MS] = clamped }
     }
 
-    suspend fun setParallelConnections(connections: Int) {
+    open suspend fun setParallelConnections(connections: Int) {
         val clamped = UserSettings.clampParallelConnections(connections)
-        context.novelDlDataStore.edit { it[Keys.PARALLEL_CONNECTIONS] = clamped }
+        dataStore.edit { it[Keys.PARALLEL_CONNECTIONS] = clamped }
     }
 
-    suspend fun setIncludeChapterImages(enabled: Boolean) {
-        context.novelDlDataStore.edit { it[Keys.INCLUDE_CHAPTER_IMAGES] = enabled }
+    open suspend fun setIncludeChapterImages(enabled: Boolean) {
+        dataStore.edit { it[Keys.INCLUDE_CHAPTER_IMAGES] = enabled }
     }
 
-    suspend fun setChaptersPerVolume(chapters: Int) {
+    open suspend fun setChaptersPerVolume(chapters: Int) {
         val clamped = UserSettings.clampChaptersPerVolume(chapters)
-        context.novelDlDataStore.edit { it[Keys.CHAPTERS_PER_VOLUME] = clamped }
+        dataStore.edit { it[Keys.CHAPTERS_PER_VOLUME] = clamped }
     }
 
-    suspend fun setCustomUserAgent(userAgent: String) {
-        context.novelDlDataStore.edit { it[Keys.CUSTOM_USER_AGENT] = userAgent.trim() }
+    open suspend fun setCustomUserAgent(userAgent: String) {
+        dataStore.edit { it[Keys.CUSTOM_USER_AGENT] = userAgent.trim() }
     }
 }

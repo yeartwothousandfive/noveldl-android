@@ -35,7 +35,7 @@ data class RepoRefreshSummary(
  * and Room persistence. Zero scrapers are bundled.
  */
 @Singleton
-class PluginRepositoryManager @Inject constructor(
+open class PluginRepositoryManager @Inject constructor(
     private val repositoryDao: PluginRepositoryDao,
     private val availablePluginDao: AvailablePluginDao,
     private val installedPluginDao: InstalledPluginDao,
