@@ -110,16 +110,16 @@ class LnReaderJsRuntime(
                 }
             }
 
-            var quickJs: QuickJs? = null
+            val quickJs = QuickJs.create(jobDispatcher = dispatcher)
+            var domBridgeForCleanup: JsoupDomBridge? = null
             try {
-                quickJs = QuickJs.create(jobDispatcher = dispatcher)
-            quickJs.memoryLimit = MEMORY_LIMIT_BYTES
-            quickJs.maxStackSize = MAX_STACK_SIZE_BYTES
+                quickJs.memoryLimit = MEMORY_LIMIT_BYTES
+                quickJs.maxStackSize = MAX_STACK_SIZE_BYTES
 
-            val domBridge = JsoupDomBridge(json)
-            val fetchBridge = JsRuntimeFetchBridge(okHttpClient, userAgentProvider, json)
+                val domBridge = JsoupDomBridge(json)
+                domBridgeForCleanup = domBridge
+                val fetchBridge = JsRuntimeFetchBridge(okHttpClient, userAgentProvider, json)
 
-            try {
                 quickJs.function<String, String>("__native_dom") { reqJson ->
                     domBridge.handle(reqJson)
                 }
@@ -150,8 +150,8 @@ class LnReaderJsRuntime(
                     dispatcher = dispatcher,
                 )
             } catch (e: Throwable) {
-                domBridge.clear()
-                runCatching { quickJs?.close() }
+                domBridgeForCleanup?.clear()
+                runCatching { quickJs.close() }
                 if (e is PluginRuntimeException) throw e
                 throw PluginRuntimeException(
                     message = "Failed to initialize plugin '$pluginId': ${e.message}",
