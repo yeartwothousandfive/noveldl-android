@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ListenableWorker.Result as WorkResult
 import androidx.work.WorkerParameters
 import com.noveldl.app.core.browse.NovelUrlMatcher
+import com.noveldl.app.core.database.NovelDlDatabase
 import com.noveldl.app.core.database.dao.DownloadChapterDao
 import com.noveldl.app.core.database.dao.DownloadJobDao
 import com.noveldl.app.core.database.entity.DownloadChapterEntity
@@ -59,6 +60,7 @@ class NovelDownloadWorker @AssistedInject constructor(
     private val chapterDao: DownloadChapterDao,
     private val pluginRepositoryManager: PluginRepositoryManager,
     private val jsRuntime: LnReaderJsRuntime,
+    private val database: NovelDlDatabase,
     private val chapterCacheStorage: ChapterCacheStorage,
     private val epubBuilder: EpubBuilder,
     private val imageFetcher: EpubImageFetcher,
@@ -426,16 +428,22 @@ class NovelDownloadWorker @AssistedInject constructor(
                                 if (haltSignal.get() != null) break
 
                                 if (fetchedHtml != null) {
-                                    val cachedPath = chapterCacheStorage.writeChapter(
-                                        jobId = job.id,
-                                        orderIndex = chapter.orderIndex,
-                                        html = fetchedHtml,
-                                    )
-                                    chapterDao.markDownloaded(
-                                        id = chapter.id,
-                                        cachedHtmlPath = cachedPath,
-                                        downloadedAt = System.currentTimeMillis(),
-                                    )
+                                    // Disk write + DB status mark in a single Room transaction so the
+                                    // chapter is never left cached-on-disk-but-unmarked (silent re-fetch
+                                    // on resume) or marked-without-file. If the DB mark fails, the
+                                    // transaction rolls back and the attempt loop re-fetches the chapter.
+                                    database.withTransaction {
+                                        val cachedPath = chapterCacheStorage.writeChapter(
+                                            jobId = job.id,
+                                            orderIndex = chapter.orderIndex,
+                                            html = fetchedHtml,
+                                        )
+                                        chapterDao.markDownloaded(
+                                            id = chapter.id,
+                                            cachedHtmlPath = cachedPath,
+                                            downloadedAt = System.currentTimeMillis(),
+                                        )
+                                    }
                                     completedCounter.incrementAndGet()
                                     consecutiveFailures.set(0)
                                     progressTracker.recordChapterFinished(
