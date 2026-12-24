@@ -1,5 +1,6 @@
 package com.noveldl.app.core.network
 
+import android.content.SharedPreferences
 import okhttp3.Cookie
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,7 +63,7 @@ private class FakePrefs : SharedPreferences {
         override fun putInt(key: String, value: Int): Editor = this
         override fun putLong(key: String, value: Long): Editor = this
         override fun putFloat(key: String, value: Float): Editor = this
-        override fun putStringSet(key: String, values: Set<String>): Editor = this
+        override fun putStringSet(key: String, values: Set<String>?): Editor = this
         override fun remove(key: String): Editor {
             prefs.values.remove(key)
             return this
@@ -106,7 +107,7 @@ class EncryptedCookiePersistenceTest {
         persistence.save(listOf(cookie))
 
         val stored = prefs.values[EncryptedCookiePersistence.KEY_COOKIES]
-        assertTrue("Ciphertext must be stored", stored.isNotBlank())
+        assertTrue("Ciphertext must be stored", !stored.isNullOrBlank())
         assertFalse("Plaintext cookie value must not be stored at rest",
             stored!!.contains("session_token_abc"))
 
