@@ -1,6 +1,8 @@
 package com.noveldl.app.core.plugin
 
 import android.content.Context
+import com.noveldl.app.core.plugin.runtime.JsRuntimeHostFactory
+import com.noveldl.app.core.plugin.runtime.QuickJsHostFactory
 import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.core.plugin.storage.SharedPreferencesPluginKeyValueStore
@@ -28,4 +30,8 @@ object PluginModule {
         @ApplicationContext context: Context,
         json: Json,
     ): PluginKeyValueStore = SharedPreferencesPluginKeyValueStore(context, json)
+
+    @Provides
+    @Singleton
+    fun provideJsRuntimeHostFactory(): JsRuntimeHostFactory = QuickJsHostFactory
 }

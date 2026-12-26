@@ -1,10 +1,6 @@
 package com.noveldl.app.core.plugin.runtime
 
 import android.content.Context
-import com.dokar.quickjs.QuickJs
-import com.dokar.quickjs.QuickJsException
-import com.dokar.quickjs.binding.asyncFunction
-import com.dokar.quickjs.binding.function
 import com.noveldl.app.core.network.UserAgentProvider
 import com.noveldl.app.core.plugin.model.NovelItem
 import com.noveldl.app.core.plugin.model.PluginFilterCodec
@@ -56,7 +52,7 @@ private data class JsEnvelope(
 )
 
 /**
- * Sandboxed LNReader JavaScript plugin execution runtime built on `quickjs-kt`
+ * Sandboxed LNReader JavaScript plugin execution runtime backed by [JsRuntimeHost]
  * with Jsoup-backed `cheerio`/`htmlparser2` DOM shims and OkHttp-backed `@libs/fetch`.
  */
 @Singleton
@@ -68,6 +64,7 @@ class LnReaderJsRuntime(
     private val pluginSignatureVerifier: PluginSignatureVerifier,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val context: Context? = null,
+    private val hostFactory: JsRuntimeHostFactory = QuickJsHostFactory,
 ) {
     @Inject
     constructor(
@@ -77,6 +74,7 @@ class LnReaderJsRuntime(
         keyValueStore: PluginKeyValueStore,
         json: Json,
         pluginSignatureVerifier: PluginSignatureVerifier,
+        hostFactory: JsRuntimeHostFactory,
     ) : this(
         okHttpClient = okHttpClient,
         userAgentProvider = userAgentProvider,
@@ -85,6 +83,7 @@ class LnReaderJsRuntime(
         pluginSignatureVerifier = pluginSignatureVerifier,
         dispatcher = Dispatchers.IO,
         context = context,
+        hostFactory = hostFactory,
     )
 
     /**
@@ -115,43 +114,43 @@ class LnReaderJsRuntime(
                 }
             }
 
-            val quickJs = QuickJs.create(jobDispatcher = dispatcher)
+            val jsHost = hostFactory.create(jobDispatcher = dispatcher)
             var domBridgeForCleanup: JsoupDomBridge? = null
             try {
-                quickJs.memoryLimit = MEMORY_LIMIT_BYTES
-                quickJs.maxStackSize = MAX_STACK_SIZE_BYTES
+                jsHost.memoryLimit = MEMORY_LIMIT_BYTES
+                jsHost.maxStackSize = MAX_STACK_SIZE_BYTES
 
                 val domBridge = JsoupDomBridge(json)
                 domBridgeForCleanup = domBridge
                 val fetchBridge = JsRuntimeFetchBridge(okHttpClient, userAgentProvider, json)
 
-                quickJs.function<String, String>("__native_dom") { reqJson ->
+                jsHost.function("__native_dom") { reqJson ->
                     domBridge.handle(reqJson)
                 }
-                quickJs.function<String, String>("__native_unescape") { raw ->
+                jsHost.function("__native_unescape") { raw ->
                     domBridge.unescapeEntities(raw)
                 }
-                quickJs.function<String, String>("__native_storage") { reqJson ->
+                jsHost.function("__native_storage") { reqJson ->
                     handleStorageOp(pluginId, reqJson)
                 }
-                quickJs.asyncFunction<String, String>("__native_fetch") { reqJson ->
+                jsHost.asyncFunction("__native_fetch") { reqJson ->
                     fetchBridge.execute(reqJson)
                 }
 
-                quickJs.evaluate<Any?>(
-                    LnReaderJsBootstrap.loadScript(context),
+                jsHost.evaluateScript(
+                    script = LnReaderJsBootstrap.loadScript(context),
                     filename = "noveldl-bootstrap.js",
                 )
 
                 val escapedScript = json.encodeToString(scriptCode)
-                val metadataJson = quickJs.evaluate<String>(
-                    "__loadPlugin($escapedScript)",
+                val metadataJson = jsHost.evaluateString(
+                    script = "__loadPlugin($escapedScript)",
                     filename = "$pluginId.js",
                 )
                 val metadata = json.decodeFromString<PluginMetadata>(metadataJson)
                 PluginSession(
                     metadata = metadata,
-                    quickJs = quickJs,
+                    jsHost = jsHost,
                     domBridge = domBridge,
                     fetchBridge = fetchBridge,
                     json = json,
@@ -159,7 +158,11 @@ class LnReaderJsRuntime(
                 )
             } catch (e: Throwable) {
                 domBridgeForCleanup?.clear()
-                runCatching { quickJs.close() }
+                runCatching {
+                    if (!jsHost.isClosed) {
+                        jsHost.close()
+                    }
+                }
                 if (e is PluginRuntimeException) throw e
                 throw PluginRuntimeException(
                     message = "Failed to initialize plugin '$pluginId': ${e.message}",
@@ -291,7 +294,7 @@ class LnReaderJsRuntime(
 
 class PluginSession internal constructor(
     val metadata: PluginMetadata,
-    private val quickJs: QuickJs,
+    private val jsHost: JsRuntimeHost,
     private val domBridge: JsoupDomBridge,
     private val fetchBridge: JsRuntimeFetchBridge,
     private val json: Json,
@@ -377,7 +380,7 @@ class PluginSession internal constructor(
                 fetchBridge.clearLastChallenge()
                 fetchBridge.clearLastHttpError()
                 try {
-                    val raw = quickJs.evaluate<String>(expression, filename = "${metadata.id}-call.js")
+                    val raw = jsHost.evaluateString(expression, filename = "${metadata.id}-call.js")
                     val envelope = json.decodeFromString<JsEnvelope>(raw)
                     if (envelope.__error || !envelope.__ok) {
                         val challenge = fetchBridge.consumeLastChallenge()
@@ -424,7 +427,7 @@ class PluginSession internal constructor(
                     decoded
                 } catch (e: PluginRuntimeException) {
                     throw e
-                } catch (e: QuickJsException) {
+                } catch (e: JsEvaluationException) {
                     val challenge = fetchBridge.consumeLastChallenge()
                     val httpError = fetchBridge.consumeLastHttpError()
                     if (challenge != null) {
@@ -436,7 +439,7 @@ class PluginSession internal constructor(
                             cause = e,
                         )
                     }
-                    val (summaryMessage, extractedJsStack) = splitQuickJsMessage(e.message)
+                    val (summaryMessage, extractedJsStack) = splitJsErrorMessage(e.message)
                     throw PluginRuntimeException(
                         message = if (httpError != null) {
                             appendHttpStatusHint(summaryMessage, httpError)
@@ -484,7 +487,7 @@ class PluginSession internal constructor(
         ?.takeUnless { it.isEmpty() || it == "null" || it == "undefined" }
         ?: fallback
 
-    private fun splitQuickJsMessage(raw: String?): Pair<String, String?> {
+    private fun splitJsErrorMessage(raw: String?): Pair<String, String?> {
         val normalized = raw?.trim().orEmpty()
         if (normalized.isEmpty()) return "Plugin execution failed" to null
         val lines = normalized.lines()
@@ -495,8 +498,8 @@ class PluginSession internal constructor(
 
     override fun close() {
         domBridge.clear()
-        if (!quickJs.isClosed) {
-            quickJs.close()
+        if (!jsHost.isClosed) {
+            jsHost.close()
         }
     }
 }
