@@ -209,6 +209,95 @@ class DownloadQueueManager internal constructor(
         logger.e("Queue", "Failed to enqueue '${request.novelTitle}': ${err.message}", err)
     }
 
+    /**
+     * Atomically enqueues multiple novel downloads in a single Room transaction and schedules
+     * one shared [NovelDownloadWorker]. Enforces [MAX_ACTIVE_QUEUED_JOBS] to avoid flooding the queue.
+     */
+    suspend fun enqueueDownloads(
+        requests: List<EnqueueDownloadRequest>,
+    ): Result<List<Long>> = runCatching {
+        require(requests.isNotEmpty()) { "Select at least one novel to download." }
+        for (request in requests) {
+            require(request.chapters.isNotEmpty()) {
+                "Novel '${request.novelTitle.ifBlank { request.novelPath }}' has no chapters selected."
+            }
+            require(request.pluginId.isNotBlank()) { "Plugin ID is required for all queued novels." }
+        }
+
+        val activeCount = jobDao.getByStatuses(
+            listOf(
+                DownloadJobStatus.QUEUED.name,
+                DownloadJobStatus.RUNNING.name,
+                DownloadJobStatus.PACKAGING.name,
+            ),
+        ).size
+        require(activeCount + requests.size <= MAX_ACTIVE_QUEUED_JOBS) {
+            "Queue limit exceeded: at most $MAX_ACTIVE_QUEUED_JOBS active/queued downloads allowed " +
+                "(currently $activeCount, requested ${requests.size})."
+        }
+
+        val baseNow = System.currentTimeMillis()
+        val insertedJobIds = runInTransaction {
+            val ids = ArrayList<Long>(requests.size)
+            requests.forEachIndexed { reqIndex, request ->
+                val createdAt = baseNow + reqIndex
+                val insertedJobId = jobDao.insert(
+                    DownloadJobEntity(
+                        pluginId = request.pluginId,
+                        pluginName = request.pluginName.ifBlank { request.pluginId },
+                        pluginSite = request.pluginSite,
+                        novelPath = request.novelPath,
+                        novelUrl = request.novelUrl,
+                        novelTitle = request.novelTitle.trim().ifEmpty { "Untitled Novel" },
+                        novelAuthor = request.novelAuthor?.trim()?.takeIf { it.isNotEmpty() },
+                        novelArtist = request.novelArtist?.trim()?.takeIf { it.isNotEmpty() },
+                        novelSummary = request.novelSummary?.trim()?.takeIf { it.isNotEmpty() },
+                        novelGenres = request.novelGenres?.trim()?.takeIf { it.isNotEmpty() },
+                        novelStatus = request.novelStatus?.trim()?.takeIf { it.isNotEmpty() },
+                        novelCoverUrl = request.novelCoverUrl?.trim()?.takeIf { it.isNotEmpty() },
+                        novelLanguage = LanguageCodeMapper.toBcp47(request.pluginLanguage),
+                        status = DownloadJobStatus.QUEUED.name,
+                        totalChapters = request.chapters.size,
+                        completedChapters = 0,
+                        failedChapters = 0,
+                        includeImages = request.includeImages,
+                        chaptersPerVolume = request.chaptersPerVolume.coerceAtLeast(0),
+                        requestDelayMs = request.requestDelayMs.coerceAtLeast(0L),
+                        parallelParts = UserSettings.clampParallelConnections(request.parallelParts),
+                        createdAt = createdAt,
+                        updatedAt = createdAt,
+                    ),
+                )
+                val chapterEntities = request.chapters.mapIndexed { orderIdx, selection ->
+                    DownloadChapterEntity(
+                        jobId = insertedJobId,
+                        orderIndex = orderIdx,
+                        sourceChapterIndex = selection.sourceChapterIndex,
+                        chapterName = selection.chapter.name.trim()
+                            .ifEmpty { "Chapter ${selection.sourceChapterIndex}" },
+                        chapterPath = selection.chapter.path,
+                        releaseTime = selection.chapter.releaseTime,
+                        chapterNumber = selection.chapter.chapterNumber,
+                        status = DownloadChapterStatus.PENDING.name,
+                    )
+                }
+                chapterDao.insertAll(chapterEntities)
+                ids.add(insertedJobId)
+            }
+            ids.toList()
+        }
+
+        val workId = scheduleQueueWorker()
+        val updatedAt = System.currentTimeMillis()
+        for (jobId in insertedJobIds) {
+            jobDao.updateWorkRequestId(jobId, workId, updatedAt)
+        }
+        logger.i("Queue", "Bulk enqueued ${insertedJobIds.size} novel job(s): $insertedJobIds")
+        insertedJobIds
+    }.onFailure { err ->
+        logger.e("Queue", "Failed to bulk enqueue ${requests.size} novel(s): ${err.message}", err)
+    }
+
     suspend fun pauseJob(jobId: Long) {
         val job = jobDao.getById(jobId) ?: return
         val status = job.parsedStatus
@@ -397,5 +486,6 @@ class DownloadQueueManager internal constructor(
     companion object {
         const val UNIQUE_QUEUE_WORK_NAME = "noveldl_download_queue_worker"
         const val WORKER_TAG = "noveldl_download_worker"
+        const val MAX_ACTIVE_QUEUED_JOBS = 10
     }
 }

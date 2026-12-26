@@ -117,6 +117,10 @@ Found another LNReader plugin repository on GitHub and not sure which link to pa
      ```
 3. **Good to know:** Even if you copy the normal GitHub page link (`https://github.com/<owner>/<repo>/blob/.../plugins.min.json`) instead of tapping **Raw**, NovelDL automatically converts it for you when you tap **Add**. *(Just make sure the link ends in `.json`, not the repo's homepage.)*
 
+### Writing Plugins
+
+Building or adapting an LNReader-compatible source plugin for NovelDL? See the full runtime contract — exposed globals, `require(...)` modules, `PluginMetadata`, `NovelStatus`, `FilterTypes`, `@libs/fetch`, and error handling — in [**`docs/plugin-api.md`**](docs/plugin-api.md).
+
 ---
 
 ## Frequently Asked Questions
@@ -187,6 +191,10 @@ NovelDL is built with **Kotlin 2.1**, **Jetpack Compose (Material 3)**, **Hilt**
 - `core/network` — OkHttp client, `PersistentCookieJar`, `UserAgentProvider`, and `CloudflareDetector`.
 - `core/plugin` — Import-only manifest parser, script storage, and sandboxed `quickjs-kt` LNReader runtime (`LnReaderJsRuntime`, `JsoupDomBridge`, `JsRuntimeFetchBridge`).
 - `ui/*` — Jetpack Compose Material 3 screens (`browse`, `source`, `novel`, `queue`, `plugins`, `settings`, `logs`, `webview`, `navigation`).
+
+### Architecture Decisions
+
+Design rationale for key architectural choices (import-only plugins, sandboxed QuickJS runtime, parallel lane cap, storage split, and plugin metadata contract) is documented in [**`docs/adr/`**](docs/adr/).
 
 </details>
 

@@ -543,7 +543,7 @@ private fun DownloadJobCard(
                         if (job.isCloudflareBlocked) {
                             Icon(
                                 imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
+                                contentDescription = "Cloudflare verification required",
                                 tint = contentColor,
                                 modifier = Modifier.size(18.dp),
                             )
@@ -584,7 +584,7 @@ private fun DownloadJobCard(
                         FilledTonalButton(onClick = onPause) {
                             Icon(
                                 imageVector = Icons.Rounded.Pause,
-                                contentDescription = null,
+                                contentDescription = "Pause download",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -593,7 +593,7 @@ private fun DownloadJobCard(
                         OutlinedButton(onClick = onCancel) {
                             Icon(
                                 imageVector = Icons.Rounded.Cancel,
-                                contentDescription = null,
+                                contentDescription = "Cancel download",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -605,7 +605,7 @@ private fun DownloadJobCard(
                         OutlinedButton(onClick = onCancel) {
                             Icon(
                                 imageVector = Icons.Rounded.Cancel,
-                                contentDescription = null,
+                                contentDescription = "Cancel download",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -618,7 +618,7 @@ private fun DownloadJobCard(
                             Button(onClick = onVerifyCloudflare) {
                                 Icon(
                                     imageVector = Icons.Rounded.Public,
-                                    contentDescription = null,
+                                    contentDescription = "Verify in WebView",
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -628,7 +628,7 @@ private fun DownloadJobCard(
                         FilledTonalButton(onClick = onResume) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
+                                contentDescription = "Resume download",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -645,7 +645,7 @@ private fun DownloadJobCard(
                         Button(onClick = onResume) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
+                                contentDescription = if (status == DownloadStatus.FAILED) "Retry download" else "Resume download",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -666,7 +666,7 @@ private fun DownloadJobCard(
                             } else {
                                 Icon(
                                     imageVector = Icons.Rounded.Update,
-                                    contentDescription = null,
+                                    contentDescription = "Check for updates",
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -677,7 +677,7 @@ private fun DownloadJobCard(
                             OutlinedButton(onClick = onResume) {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
+                                    contentDescription = "Retry skipped chapters",
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -712,7 +712,7 @@ private fun MultiPartSpeedBadge(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Bolt,
-                contentDescription = null,
+                contentDescription = "Parallel download speed",
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(12.dp),
             )
@@ -787,7 +787,7 @@ private fun ExportedEpubRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = null,
+                    contentDescription = "Exported EPUB ready",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -830,7 +830,7 @@ private fun ExportedEpubRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Share,
-                        contentDescription = null,
+                        contentDescription = "Share EPUB",
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -842,7 +842,7 @@ private fun ExportedEpubRow(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
+                        contentDescription = "Open EPUB",
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -854,7 +854,7 @@ private fun ExportedEpubRow(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SaveAs,
-                        contentDescription = null,
+                        contentDescription = "Save EPUB copy",
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))

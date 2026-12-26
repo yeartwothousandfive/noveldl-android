@@ -63,7 +63,11 @@ fun CloudflareErrorCard(
                     } else {
                         Icons.Rounded.Public
                     },
-                    contentDescription = null,
+                    contentDescription = if (isCloudflareChallenge) {
+                        "Cloudflare verification required"
+                    } else {
+                        "Source load error"
+                    },
                     tint = contentColor,
                 )
                 Text(
@@ -88,7 +92,7 @@ fun CloudflareErrorCard(
                     Button(onClick = onVerifyClick) {
                         Icon(
                             imageVector = Icons.Rounded.Public,
-                            contentDescription = null,
+                            contentDescription = "Verify in WebView",
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -98,7 +102,7 @@ fun CloudflareErrorCard(
                 OutlinedButton(onClick = onRetryClick) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = null,
+                        contentDescription = "Retry",
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))

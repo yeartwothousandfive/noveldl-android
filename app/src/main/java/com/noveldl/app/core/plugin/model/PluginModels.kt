@@ -1,6 +1,5 @@
 package com.noveldl.app.core.plugin.model
 
-import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
@@ -15,12 +14,42 @@ data class PluginManifestItem(
     val version: String = "0.0.0",
     val url: String,
     val iconUrl: String = "",
-    @SerialName("customJS")
-    val customJs: String? = null,
-    @SerialName("customCSS")
-    val customCss: String? = null,
     val signature: String? = null,
 )
+
+@Serializable
+data class PluginBackupRepository(
+    val url: String,
+    val name: String,
+    val enabled: Boolean = true,
+)
+
+@Serializable
+data class PluginBackupEntry(
+    val id: String,
+    val name: String,
+    val site: String,
+    val lang: String = "Unknown",
+    val version: String = "0.0.0",
+    val sourceUrl: String? = null,
+)
+
+/**
+ * Metadata-only backup payload for user plugin repositories and installed plugin entries.
+ * Raw JavaScript script bodies are intentionally excluded so restored plugins are fetched
+ * and signature-verified from their repositories.
+ */
+@Serializable
+data class PluginBackupPayload(
+    val version: Int = CURRENT_VERSION,
+    val exportedAt: Long = 0L,
+    val repositories: List<PluginBackupRepository> = emptyList(),
+    val installedPlugins: List<PluginBackupEntry> = emptyList(),
+) {
+    companion object {
+        const val CURRENT_VERSION = 1
+    }
+}
 
 @Serializable
 data class PluginMetadata(

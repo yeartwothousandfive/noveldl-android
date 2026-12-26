@@ -40,12 +40,12 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 028 | Fix job-deletion race with worker writes; prune orphaned exports | 8 | P2 | M | 009 | DONE |
 | 029 | Instrumented/integration tests on WorkManager→Room→plugin boundary | 9 | P2 | L | 009, 012 | DONE |
 | 030 | Add correlation IDs to logs across request boundaries | 9 | P2 | S–M | 005 | DONE |
-| 031 | Publish plugin runtime JS API reference doc (docs/plugin-api.md) | 10 | P2 | M | — | TODO |
-| 032 | Add ADRs for contested design choices | 10 | P3 | L | — | TODO |
-| 033 | Export/backup for plugin repositories and installed scripts | 10 | P3 | M | — | TODO |
-| 034 | Bulk enqueue for multiple novels | 10 | P3 | M | 013 | TODO |
-| 035 | Remove or document unused customJs/customCss plugin fields | 10 | P3 | M | — | TODO |
-| 036 | Label all functional icons with contentDescription (TalkBack) | 10 | P3 | M | — | TODO |
+| 031 | Publish plugin runtime JS API reference doc (docs/plugin-api.md) | 10 | P2 | M | — | DONE |
+| 032 | Add ADRs for contested design choices | 10 | P3 | L | — | DONE |
+| 033 | Export/backup for plugin repositories and installed scripts | 10 | P3 | M | — | DONE |
+| 034 | Bulk enqueue for multiple novels | 10 | P3 | M | 013 | DONE |
+| 035 | Remove or document unused customJs/customCss plugin fields | 10 | P3 | M | — | DONE |
+| 036 | Label all functional icons with contentDescription (TalkBack) | 10 | P3 | M | — | DONE |
 
 Total: 36 plans across 10 phases. (CORRECTNESS-05 — zero test coverage for highest-risk classes — is addressed by plans 009–012 and 029.)
 

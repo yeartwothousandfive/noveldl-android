@@ -216,7 +216,7 @@ fun CloudflareWebViewDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
+                                contentDescription = "Apply verification cookies",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -255,7 +255,11 @@ fun CloudflareWebViewDialog(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
+                            contentDescription = if (clearanceReady) {
+                                "Verification cookie detected"
+                            } else {
+                                "Verification status"
+                            },
                             modifier = Modifier.size(18.dp),
                             tint = if (clearanceReady) {
                                 MaterialTheme.colorScheme.onPrimaryContainer

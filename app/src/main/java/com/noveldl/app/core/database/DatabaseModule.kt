@@ -31,6 +31,7 @@ object DatabaseModule {
             NovelDlDatabase.MIGRATION_1_2,
             NovelDlDatabase.MIGRATION_2_3,
             NovelDlDatabase.MIGRATION_3_4,
+            NovelDlDatabase.MIGRATION_4_5,
         )
         .build()
 

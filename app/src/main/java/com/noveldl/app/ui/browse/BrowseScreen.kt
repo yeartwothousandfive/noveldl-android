@@ -158,7 +158,7 @@ fun BrowseScreen(
                         label = { Text("Search across ${state.installedPlugins.size} source(s)") },
                         placeholder = { Text("Novel title or keyword") },
                         leadingIcon = {
-                            Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
+                            Icon(imageVector = Icons.Rounded.Search, contentDescription = "Search sources")
                         },
                         trailingIcon = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -317,7 +317,7 @@ private fun PasteUrlCard(
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Link,
-                        contentDescription = null,
+                        contentDescription = "Novel URL",
                     )
                 },
                 trailingIcon = {
@@ -658,7 +658,7 @@ private fun GlobalSearchSectionCard(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Shield,
-                                            contentDescription = null,
+                                            contentDescription = "Verify in WebView",
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))

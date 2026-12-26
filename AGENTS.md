@@ -23,7 +23,7 @@ QuickJS (`quickjs-kt`). Built from `main`.
 ./gradlew testDebugUnitTest
 
 # CI runs on push/PR (.github/workflows/ci.yml):
-./gradlew lintDebug testDebugUnitTest assembleDebug -PtargetAbis=arm64-v8a --stacktrace
+./gradlew lintDebug testDebugUnitTest compileDebugAndroidTestKotlin assembleDebug -PtargetAbis=arm64-v8a --stacktrace
 ```
 
 > **No-heavy-build note (this Termux/Android host):** do not run Gradle or the
@@ -54,32 +54,39 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
   `Network`, `Plugin`, `Unknown`). Keep `PluginRuntimeException` internal to
   the plugin/worker layers; convert at service boundaries via
   `AppError.fromThrowable(...)`.
-- `core/database` — Room SQLite schema
-  (`plugin_repositories`, `available_plugins`, `installed_plugins`,
+- `core/database` — Room SQLite schema v5 (`MIGRATION_1_2`..`MIGRATION_4_5`:
+  `plugin_repositories`, `available_plugins`, `installed_plugins`,
   `download_jobs`, `download_chapters`). Entities/DAOs are confined to
   `core/database`, `core/download`, and `core/plugin/repository` — UI reads
   domain models (`InstalledPlugin`, `AvailablePlugin`, `PluginRepository`,
   `DownloadJob`, `ExportedEpub`, `DownloadStatus`).
 - `core/download` — Multi-part partition planner (`DownloadPartPlanner`),
   live speed/part bus (`DownloadProgressTracker`), per-chapter disk cache
-  (`ChapterCacheStorage`), incremental updater (`IncrementalUpdateService`),
-  queue manager (`DownloadQueueManager`), foreground `NovelDownloadWorker`
-  orchestrating `ChapterDownloadLane`, `EpubPackager`,
-  `DownloadProgressReporter`, and `DownloadWorkerParams`.
+  (`ChapterCacheStorage` with deletion tombstones), incremental updater
+  (`IncrementalUpdateService`), queue manager (`DownloadQueueManager` with
+  atomic `enqueueDownloads`, safe work cancellation, and `pruneOrphanedExports`),
+  foreground `NovelDownloadWorker` orchestrating `ChapterDownloadLane`,
+  `EpubPackager`, `DownloadProgressReporter`, and `DownloadWorkerParams`.
 - `core/epub` — Pure-Kotlin EPUB 3.0 builder (`EpubBuilder`), XHTML 5 sanitizer
   (`EpubHtmlSanitizer`), multi-volume planner (`EpubVolumePlanner`), image
   validator (`EpubImageFetcher`, `ImageFormatDetector`), `MediaStore` +
-  `FileProvider` exporter (`EpubExportManager`).
-- `core/logging` — Persistent ring-buffer diagnostic logger with redaction and
-  crash capture (`AppLogger`).
+  `FileProvider` exporter (`EpubExportManager` with orphan pruning).
+- `core/logging` — Persistent ring-buffer diagnostic logger with URL/PII
+  redaction, plugin JS stack stripping on export, coroutine/thread-local
+  correlation IDs (`LogCorrelation` / `withLogCorrelation`), and crash capture
+  (`AppLogger`).
 - `core/network` — Size-capped OkHttp disk cache (50 MB under `cacheDir/http_cache`),
-  `PersistentCookieJar`, `UserAgentProvider`, `CloudflareDetector`.
-- `core/plugin` — Import-only manifest parser, in-memory script cache in
+  encrypted `PersistentCookieJar` (registrable-domain partitioned; host-only
+  strict WebView cookie import; third-party cookies disabled in
+  `CloudflareWebViewDialog`), `UserAgentProvider`, `CloudflareDetector`.
+- `core/plugin` — Import-only manifest parser, metadata-only backup/restore
+  (`exportPlugins` / `importPlugins`), in-memory script cache in
   `PluginRepositoryManager` (evicted on install/update/uninstall), sandboxed
   LNReader runtime (`LnReaderJsRuntime` with LRU warm session cache via
   `withCachedSession` / `invalidateSession`, `JsRuntimeHost` / `QuickJsHost`,
-  `JsoupDomBridge`, `JsRuntimeFetchBridge`, `LnReaderJsBootstrap` loading
-  `res/raw/lnreader_bootstrap.js`).
+  `JsoupDomBridge`, `JsRuntimeFetchBridge` with `SsrfGuard` private/reserved IP
+  blocklist, `LnReaderJsBootstrap` loading `res/raw/lnreader_bootstrap.js`).
+  See `docs/plugin-api.md` and `docs/adr/`.
 - `ui/*` — Jetpack Compose Material 3 screens (`browse`, `source`, `novel`,
   `queue`, `plugins`, `settings`, `logs`, `webview`, `navigation`) and focused
   reusable components (`ui/components/`).

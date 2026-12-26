@@ -431,7 +431,7 @@ fun LogsScreen(
                         ) {
                             Icon(
                                 imageVector = if (justCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                contentDescription = null,
+                                contentDescription = if (justCopied) "Logs copied" else "Copy logs",
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -530,7 +530,7 @@ fun LogsScreen(
                 ) {
                     Icon(
                         imageVector = if (justCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = null,
+                        contentDescription = if (justCopied) "Logs copied" else "Copy logs",
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -541,7 +541,7 @@ fun LogsScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
+                        contentDescription = "Save logs",
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -550,7 +550,7 @@ fun LogsScreen(
                 OutlinedButton(onClick = ::shareLogs) {
                     Icon(
                         imageVector = Icons.Rounded.Share,
-                        contentDescription = null,
+                        contentDescription = "Share logs",
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))

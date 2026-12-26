@@ -243,7 +243,7 @@ fun SettingsScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.BugReport,
-                        contentDescription = null,
+                        contentDescription = "Diagnostic logs",
                         tint = MaterialTheme.colorScheme.primary,
                     )
                     Column(
@@ -271,7 +271,7 @@ fun SettingsScreen(
                     }
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
+                        contentDescription = "Open App Logs",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

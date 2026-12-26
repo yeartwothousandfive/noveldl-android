@@ -23,7 +23,7 @@ import com.noveldl.app.core.database.entity.PluginRepositoryEntity
         DownloadJobEntity::class,
         DownloadChapterEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class NovelDlDatabase : RoomDatabase() {
@@ -123,6 +123,47 @@ abstract class NovelDlDatabase : RoomDatabase() {
                 )
                 db.execSQL(
                     "ALTER TABLE `installed_plugins` ADD COLUMN `signature` TEXT",
+                )
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Remove unused customJs/customCss columns from available_plugins (plan 035).
+                // Rebuild table for SQLite compatibility on Android API 26+.
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `available_plugins_new` (
+                        `repoId` INTEGER NOT NULL,
+                        `pluginId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `site` TEXT NOT NULL,
+                        `lang` TEXT NOT NULL,
+                        `version` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `iconUrl` TEXT NOT NULL,
+                        `signature` TEXT,
+                        PRIMARY KEY(`repoId`, `pluginId`),
+                        FOREIGN KEY(`repoId`) REFERENCES `plugin_repositories`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `available_plugins_new` (
+                        `repoId`, `pluginId`, `name`, `site`, `lang`, `version`, `url`, `iconUrl`, `signature`
+                    )
+                    SELECT `repoId`, `pluginId`, `name`, `site`, `lang`, `version`, `url`, `iconUrl`, `signature`
+                    FROM `available_plugins`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `available_plugins`")
+                db.execSQL("ALTER TABLE `available_plugins_new` RENAME TO `available_plugins`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_available_plugins_repoId` ON `available_plugins` (`repoId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_available_plugins_pluginId` ON `available_plugins` (`pluginId`)",
                 )
             }
         }

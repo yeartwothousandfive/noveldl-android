@@ -166,7 +166,7 @@ fun PluginsScreen(
                     viewModel.clearAddRepoError()
                     showAddRepoDialog = true
                 },
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                icon = { Icon(Icons.Rounded.Add, contentDescription = "Add repository") },
                 text = { Text("Add Repo") },
             )
         },
@@ -379,7 +379,7 @@ private fun InstalledPluginsTab(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.SystemUpdateAlt,
-                                contentDescription = null,
+                                contentDescription = "Update all plugins",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -491,7 +491,7 @@ private fun CatalogPluginsTab(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             placeholder = { Text("Search sources by name, host, or language") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search catalog") },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchQueryChange("") }) {
@@ -596,7 +596,7 @@ private fun CatalogPluginsTab(
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = null,
+                                            contentDescription = "Installed",
                                             modifier = Modifier.size(16.dp),
                                         )
                                     },
@@ -607,7 +607,7 @@ private fun CatalogPluginsTab(
                                 OutlinedButton(onClick = { onInstall(item.plugin) }) {
                                     Icon(
                                         imageVector = Icons.Rounded.Download,
-                                        contentDescription = null,
+                                        contentDescription = "Install plugin",
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
@@ -720,7 +720,7 @@ private fun RepositoriesTab(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Warning,
-                                        contentDescription = null,
+                                        contentDescription = "Repository sync error",
                                         tint = MaterialTheme.colorScheme.onErrorContainer,
                                         modifier = Modifier.size(16.dp),
                                     )

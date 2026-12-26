@@ -9,14 +9,20 @@ import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.AvailablePlugin
 import com.noveldl.app.core.plugin.model.InstalledPlugin
+import com.noveldl.app.core.plugin.model.PluginBackupEntry
+import com.noveldl.app.core.plugin.model.PluginBackupPayload
+import com.noveldl.app.core.plugin.model.PluginBackupRepository
 import com.noveldl.app.core.plugin.model.PluginRepository
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -106,8 +112,6 @@ open class PluginRepositoryManager @Inject constructor(
                 version = item.version,
                 url = item.url,
                 iconUrl = item.iconUrl,
-                customJs = item.customJs,
-                customCss = item.customCss,
                 signature = item.signature,
             )
         }
@@ -143,8 +147,6 @@ open class PluginRepositoryManager @Inject constructor(
                     version = item.version,
                     url = item.url,
                     iconUrl = item.iconUrl,
-                    customJs = item.customJs,
-                    customCss = item.customCss,
                     signature = item.signature,
                 )
             }
@@ -317,6 +319,90 @@ open class PluginRepositoryManager @Inject constructor(
         }
         scriptCache[pluginId] = script
         script
+    }
+
+    /**
+     * Exports all configured plugin repositories and installed plugin metadata as a versioned
+     * JSON backup payload. Plugin JavaScript source contents are intentionally omitted so
+     * restored entries are re-downloaded and signature-verified from their repositories.
+     */
+    suspend fun exportPlugins(): Result<String> = runCatching {
+        val repos = repositoryDao.observeAll().first()
+        val installed = installedPluginDao.getAll()
+        val payload = PluginBackupPayload(
+            version = PluginBackupPayload.CURRENT_VERSION,
+            exportedAt = System.currentTimeMillis(),
+            repositories = repos.map { repo ->
+                PluginBackupRepository(
+                    url = repo.url,
+                    name = repo.name,
+                    enabled = repo.enabled,
+                )
+            },
+            installedPlugins = installed.map { plugin ->
+                PluginBackupEntry(
+                    id = plugin.id,
+                    name = plugin.name,
+                    site = plugin.site,
+                    lang = plugin.lang,
+                    version = plugin.version,
+                    sourceUrl = plugin.sourceUrl,
+                )
+            },
+        )
+        val exportJson = Json(json) {
+            prettyPrint = true
+            encodeDefaults = true
+        }
+        exportJson.encodeToString(payload)
+    }.onFailure { err ->
+        logger.e("Plugins", "Failed to export plugin backup: ${err.message}", err)
+    }
+
+    /**
+     * Validates and restores repositories from a JSON backup created by [exportPlugins].
+     * No JavaScript is downloaded or executed during import; returns the count of newly added
+     * repositories (skipping any repository URLs already configured).
+     */
+    suspend fun importPlugins(rawJson: String): Result<Int> = runCatching {
+        require(rawJson.isNotBlank()) { "Backup JSON is empty." }
+        val strictJson = Json(json) { isLenient = false }
+        val payload = strictJson.decodeFromString<PluginBackupPayload>(rawJson)
+        require(payload.version in 1..PluginBackupPayload.CURRENT_VERSION) {
+            "Unsupported plugin backup version: ${payload.version}"
+        }
+        require(payload.repositories.isNotEmpty() || payload.installedPlugins.isNotEmpty()) {
+            "Backup JSON contains no repositories or installed plugin entries."
+        }
+
+        var importedRepos = 0
+        for (repo in payload.repositories) {
+            val normalizedUrl = PluginManifestParser.normalizeRepositoryUrl(repo.url)
+            if (repositoryDao.getByUrl(normalizedUrl) != null) continue
+            val displayName = PluginManifestParser.deriveRepositoryName(
+                normalizedUrl,
+                repo.name.takeIf { it.isNotBlank() },
+            )
+            repositoryDao.insert(
+                PluginRepositoryEntity(
+                    url = normalizedUrl,
+                    name = displayName,
+                    enabled = repo.enabled,
+                    pluginCount = 0,
+                    lastSyncedAt = null,
+                    lastError = null,
+                ),
+            )
+            importedRepos++
+        }
+        logger.i(
+            "Plugins",
+            "Imported plugin backup v${payload.version}: $importedRepos new repo(s) " +
+                "(${payload.installedPlugins.size} plugin reference(s))",
+        )
+        importedRepos
+    }.onFailure { err ->
+        logger.e("Plugins", "Failed to import plugin backup: ${err.message}", err)
     }
 
     private suspend fun downloadText(url: String, maxBytes: Int): String =

@@ -18,7 +18,7 @@ class RoomMigrationContractTest {
     @Test
     fun databaseVersionAndNameAreStable() {
         assertEquals("noveldl.db", NovelDlDatabase.DATABASE_NAME)
-        // Version must match @Database(version = 4) in NovelDlDatabase.
+        // Version must match @Database(version = 5) in NovelDlDatabase.
         // The migration chain must cover every step from v1 to the current version.
         assertEquals(1, NovelDlDatabase.MIGRATION_1_2.startVersion)
         assertEquals(2, NovelDlDatabase.MIGRATION_1_2.endVersion)
@@ -26,20 +26,23 @@ class RoomMigrationContractTest {
         assertEquals(3, NovelDlDatabase.MIGRATION_2_3.endVersion)
         assertEquals(3, NovelDlDatabase.MIGRATION_3_4.startVersion)
         assertEquals(4, NovelDlDatabase.MIGRATION_3_4.endVersion)
+        assertEquals(4, NovelDlDatabase.MIGRATION_4_5.startVersion)
+        assertEquals(5, NovelDlDatabase.MIGRATION_4_5.endVersion)
     }
 
     @Test
-    fun migrationChainIsContiguousFromV1ToV4() {
+    fun migrationChainIsContiguousFromV1ToV5() {
         val migrations = listOf(
             NovelDlDatabase.MIGRATION_1_2,
             NovelDlDatabase.MIGRATION_2_3,
             NovelDlDatabase.MIGRATION_3_4,
+            NovelDlDatabase.MIGRATION_4_5,
         )
         migrations.zipWithNext().forEach { (a, b) ->
             assertEquals("Migration chain must be contiguous", a.endVersion, b.startVersion)
         }
         assertEquals(1, migrations.first().startVersion)
-        assertEquals(4, migrations.last().endVersion)
+        assertEquals(5, migrations.last().endVersion)
     }
 
     @Test

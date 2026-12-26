@@ -126,7 +126,7 @@ fun SourceCatalogScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 placeholder = { Text("Search ${state.plugin?.name ?: "source"}") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = "Search source catalog") },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
                         IconButton(onClick = viewModel::clearSearch) {
@@ -169,7 +169,7 @@ fun SourceCatalogScreen(
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Tune,
-                                contentDescription = null,
+                                contentDescription = "Filter catalog",
                                 modifier = Modifier.size(FilterChipDefaults.IconSize),
                             )
                         },

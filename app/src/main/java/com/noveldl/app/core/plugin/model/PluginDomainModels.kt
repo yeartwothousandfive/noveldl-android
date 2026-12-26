@@ -27,8 +27,6 @@ data class AvailablePlugin(
     val version: String,
     val url: String,
     val iconUrl: String,
-    val customJs: String? = null,
-    val customCss: String? = null,
     val signature: String? = null,
 )
 

@@ -198,7 +198,7 @@ fun NovelDetailScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
-                                contentDescription = null,
+                                contentDescription = "Download selected chapters",
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -346,7 +346,7 @@ fun NovelDetailScreen(
                                     modifier = Modifier.weight(1f),
                                     placeholder = { Text("Filter ${state.chapters.size} chapters") },
                                     leadingIcon = {
-                                        Icon(Icons.Rounded.Search, contentDescription = null)
+                                        Icon(Icons.Rounded.Search, contentDescription = "Filter chapters")
                                     },
                                     trailingIcon = {
                                         if (state.chapterFilterQuery.isNotEmpty()) {
@@ -648,7 +648,7 @@ private fun ChapterRangePickerCard(
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.Edit,
-                            contentDescription = null,
+                            contentDescription = "Custom chapter range",
                             modifier = Modifier.size(16.dp),
                         )
                     },
@@ -896,7 +896,7 @@ private fun DownloadPreviewSheetContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
-                    contentDescription = null,
+                    contentDescription = "Queue EPUB download",
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(6.dp))

@@ -30,8 +30,6 @@ internal fun AvailablePluginEntity.toDomain(): AvailablePlugin = AvailablePlugin
     version = version,
     url = url,
     iconUrl = iconUrl,
-    customJs = customJs,
-    customCss = customCss,
     signature = signature,
 )
 
