@@ -88,12 +88,22 @@ class RoomMigrationContractTest {
     }
 
     @Test
-    fun activeAndTerminalJobStatusSetsAreDisjointAndCoverAll() {
+    fun activeAndTerminalJobStatusSetsAreDisjointAndMatchContract() {
         val active = DownloadJobStatus.entries.filter { it.isActive }.toSet()
         val terminal = DownloadJobStatus.entries.filter { it.isTerminal }.toSet()
+        val resumable = DownloadJobStatus.entries.toSet() - active - terminal
         assertTrue(active.intersect(terminal).isEmpty())
-        assertEquals(DownloadJobStatus.entries.toSet(), active + terminal)
-        assertEquals(setOf(DownloadJobStatus.QUEUED, DownloadJobStatus.RUNNING, DownloadJobStatus.PACKAGING), active)
-        assertEquals(setOf(DownloadJobStatus.PAUSED, DownloadJobStatus.COMPLETED, DownloadJobStatus.FAILED, DownloadJobStatus.CANCELLED), terminal)
+        assertEquals(
+            setOf(DownloadJobStatus.QUEUED, DownloadJobStatus.RUNNING, DownloadJobStatus.PACKAGING),
+            active,
+        )
+        assertEquals(
+            setOf(DownloadJobStatus.COMPLETED, DownloadJobStatus.CANCELLED),
+            terminal,
+        )
+        assertEquals(
+            setOf(DownloadJobStatus.PAUSED, DownloadJobStatus.FAILED),
+            resumable,
+        )
     }
 }
