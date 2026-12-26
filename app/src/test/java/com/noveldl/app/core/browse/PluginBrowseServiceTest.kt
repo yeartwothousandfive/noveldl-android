@@ -1,6 +1,5 @@
 package com.noveldl.app.core.browse
 
-import android.test.mock.MockContext
 import com.noveldl.app.core.database.dao.AvailablePluginDao
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.database.dao.PluginRepositoryDao
@@ -15,6 +14,7 @@ import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
+import com.noveldl.app.testing.TestContext
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
@@ -56,11 +56,6 @@ class PluginBrowseServiceTest {
         isLenient = true
         coerceInputValues = true
         explicitNulls = false
-    }
-
-    private class TestContext : MockContext() {
-        override fun getPackageName(): String = "com.noveldl.app.test"
-        override fun getApplicationContext(): android.content.Context = this
     }
 
     private class FakeInstalledPluginDao : InstalledPluginDao {
@@ -122,7 +117,7 @@ class PluginBrowseServiceTest {
             pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
         )
-        val logger = AppLogger(TestContext())
+        val logger = AppLogger(TestContext(tempFolder.newFolder("logs")))
         val repoManager = PluginRepositoryManager(
             repositoryDao = FakePluginRepositoryDao(),
             availablePluginDao = FakeAvailablePluginDao(),
@@ -174,31 +169,46 @@ class PluginBrowseServiceTest {
     )
 
     private fun demoScript(site: String): String = """
+        const { load } = require('cheerio');
+        const { fetchText } = require('@libs/fetch');
+
         class DemoPlugin {
-          static id = "demo-plugin";
-          static name = "Demo Plugin";
-          static site = "$site";
-          static version = "1.0.0";
-          static icon = "";
+          constructor() {
+            this.id = "demo-plugin";
+            this.name = "Demo Plugin";
+            this.site = "$site";
+            this.version = "1.0.0";
+            this.icon = "";
+          }
 
           async popularNovels(pageNo, options) {
-            const html = await fetch("$site/popular?page=" + pageNo).then(r => r.text());
-            const doc = new DOMParser().parseFromString(html, "text/html");
-            return Array.from(doc.querySelectorAll('.novel-card')).map((el) => ({
-              name: " " + el.querySelector('a').text + " ",
-              path: el.querySelector('a').getAttribute('href'),
-              cover: el.querySelector('img').getAttribute('data-src'),
-            }));
+            const html = await fetchText("$site/popular?page=" + pageNo);
+            const ${'$'} = load(html);
+            const list = [];
+            ${'$'}('.novel-card').each((_, el) => {
+              const card = ${'$'}(el);
+              list.push({
+                name: " " + card.find('a').text() + " ",
+                path: card.find('a').attr('href'),
+                cover: card.find('img').attr('data-src'),
+              });
+            });
+            return list;
           }
 
           async searchNovels(searchTerm, pageNo) {
-            const html = await fetch("$site/search?q=" + encodeURIComponent(searchTerm) + "&page=" + pageNo).then(r => r.text());
-            const doc = new DOMParser().parseFromString(html, "text/html");
-            return Array.from(doc.querySelectorAll('.novel-card')).map((el) => ({
-              name: el.querySelector('a').text,
-              path: el.querySelector('a').getAttribute('href'),
-              cover: el.querySelector('img').getAttribute('data-src'),
-            }));
+            const html = await fetchText("$site/search?q=" + encodeURIComponent(searchTerm) + "&page=" + pageNo);
+            const ${'$'} = load(html);
+            const list = [];
+            ${'$'}('.novel-card').each((_, el) => {
+              const card = ${'$'}(el);
+              list.push({
+                name: " " + card.find('a').text() + " ",
+                path: card.find('a').attr('href'),
+                cover: card.find('img').attr('data-src'),
+              });
+            });
+            return list;
           }
 
           async parseNovel(novelPath) {
@@ -209,14 +219,13 @@ class PluginBrowseServiceTest {
             return "$site" + path;
           }
         }
-        export default new DemoPlugin();
+        exports.default = new DemoPlugin();
     """.trimIndent()
 
     private suspend fun installDemoPlugin(id: String = "demo-plugin"): InstalledPluginEntity {
         val site = server.url("").toString().trimEnd('/')
         val script = demoScript(site)
-        val scriptPath = "plugins/$id.js"
-        scriptStorage.writeScript(scriptPath, script)
+        val scriptPath = scriptStorage.saveScript(id, script).absolutePath
         val plugin = installedPlugin(id = id, site = site, scriptPath = scriptPath, signature = sign(script))
         installedDao.upsert(plugin)
         return plugin

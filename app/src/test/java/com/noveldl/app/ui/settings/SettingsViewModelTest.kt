@@ -1,12 +1,13 @@
 package com.noveldl.app.ui.settings
 
-import android.test.mock.MockContext
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.preferences.AppPreferences
 import com.noveldl.app.core.preferences.ThemeMode
 import com.noveldl.app.core.preferences.UserSettings
 import com.noveldl.app.testing.MainDispatcherRule
+import com.noveldl.app.testing.TestContext
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -27,18 +28,13 @@ class SettingsViewModelTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    private class TestContext : MockContext() {
-        override fun getPackageName(): String = "com.noveldl.app.test"
-        override fun getApplicationContext(): android.content.Context = this
-    }
-
     private fun createVm(testScope: TestScope): Pair<SettingsViewModel, AppLogger> {
         val dataStore = PreferenceDataStoreFactory.create(
             scope = testScope.backgroundScope,
-            produceFile = { tempFolder.newFile("settings-${System.nanoTime()}.preferences_pb") },
+            produceFile = { File(tempFolder.root, "settings-${System.nanoTime()}.preferences_pb") },
         )
         val prefs = AppPreferences(dataStore)
-        val logger = AppLogger(TestContext())
+        val logger = AppLogger(TestContext(tempFolder.newFolder("logs-${System.nanoTime()}")))
         val vm = SettingsViewModel(prefs, logger)
         // Keep WhileSubscribed(5000) state flows active.
         testScope.backgroundScope.launch { vm.settings.collect() }

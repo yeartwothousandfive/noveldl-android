@@ -1,6 +1,5 @@
 package com.noveldl.app.ui.plugins
 
-import android.test.mock.MockContext
 import com.noveldl.app.core.database.dao.AvailablePluginDao
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.database.dao.PluginRepositoryDao
@@ -15,6 +14,7 @@ import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.testing.MainDispatcherRule
+import com.noveldl.app.testing.TestContext
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -42,11 +43,6 @@ class PluginsViewModelTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
-
-    private class TestContext : MockContext() {
-        override fun getPackageName(): String = "com.noveldl.app.test"
-        override fun getApplicationContext(): android.content.Context = this
-    }
 
     private class FakeInstalledPluginDao : InstalledPluginDao {
         val items = MutableStateFlow<List<InstalledPluginEntity>>(emptyList())
@@ -116,7 +112,7 @@ class PluginsViewModelTest {
             pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
         )
-        val logger = AppLogger(TestContext())
+        val logger = AppLogger(TestContext(tempFolder.newFolder("logs-${System.nanoTime()}")))
         return PluginRepositoryManager(
             repositoryDao = repoDao,
             availablePluginDao = availableDao,
@@ -160,7 +156,21 @@ class PluginsViewModelTest {
 
     @Test
     fun onLanguageSelectedUpdatesState() = runTest(mainDispatcherRule.dispatcher) {
-        val vm = PluginsViewModel(buildManager())
+        val availableDao = FakeAvailablePluginDao().apply {
+            items.value = listOf(
+                AvailablePluginEntity(
+                    repoId = 1L,
+                    pluginId = "demo",
+                    name = "Demo",
+                    site = "https://example.com",
+                    lang = "en",
+                    version = "1.0.0",
+                    url = "https://example.com/demo.js",
+                    iconUrl = "",
+                ),
+            )
+        }
+        val vm = PluginsViewModel(buildManager(availableDao = availableDao))
         backgroundScope.launch { vm.uiState.collect() }
         advanceUntilIdle()
 
@@ -179,8 +189,8 @@ class PluginsViewModelTest {
         // Trigger an invalid add to populate addRepoError via ViewModel logic
         vm.addRepository(url = "not-a-url", customName = "", onSuccess = {})
         advanceUntilIdle()
-        // Error should be set (URL validation fails in manager)
-        // clear should reset it
+        assertNotNull(vm.uiState.value.addRepoError)
+
         vm.clearAddRepoError()
         advanceUntilIdle()
 

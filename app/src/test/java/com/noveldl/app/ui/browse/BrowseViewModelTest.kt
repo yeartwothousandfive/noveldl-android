@@ -1,6 +1,5 @@
 package com.noveldl.app.ui.browse
 
-import android.test.mock.MockContext
 import com.noveldl.app.core.browse.PluginBrowseService
 import com.noveldl.app.core.database.dao.AvailablePluginDao
 import com.noveldl.app.core.database.dao.InstalledPluginDao
@@ -16,6 +15,7 @@ import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.testing.MainDispatcherRule
+import com.noveldl.app.testing.TestContext
 import java.security.KeyPairGenerator
 import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
@@ -44,11 +44,6 @@ class BrowseViewModelTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
-
-    private class TestContext : MockContext() {
-        override fun getPackageName(): String = "com.noveldl.app.test"
-        override fun getApplicationContext(): android.content.Context = this
-    }
 
     private class FakeInstalledPluginDao : InstalledPluginDao {
         val items = MutableStateFlow<List<InstalledPluginEntity>>(emptyList())
@@ -113,7 +108,7 @@ class BrowseViewModelTest {
             pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
         )
-        val logger = AppLogger(TestContext())
+        val logger = AppLogger(TestContext(tempFolder.newFolder("logs-${System.nanoTime()}")))
         val repoManager = PluginRepositoryManager(
             repositoryDao = FakePluginRepositoryDao(),
             availablePluginDao = FakeAvailablePluginDao(),
