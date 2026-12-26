@@ -1,5 +1,6 @@
 package com.noveldl.app.core.plugin.runtime
 
+import android.content.Context
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.asyncFunction
@@ -15,6 +16,7 @@ import com.noveldl.app.core.plugin.model.SourceNovel
 import com.noveldl.app.core.plugin.model.SourcePage
 import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -65,9 +67,11 @@ class LnReaderJsRuntime(
     private val json: Json,
     private val pluginSignatureVerifier: PluginSignatureVerifier,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val context: Context? = null,
 ) {
     @Inject
     constructor(
+        @ApplicationContext context: Context,
         okHttpClient: OkHttpClient,
         userAgentProvider: UserAgentProvider,
         keyValueStore: PluginKeyValueStore,
@@ -80,6 +84,7 @@ class LnReaderJsRuntime(
         json = json,
         pluginSignatureVerifier = pluginSignatureVerifier,
         dispatcher = Dispatchers.IO,
+        context = context,
     )
 
     /**
@@ -133,7 +138,10 @@ class LnReaderJsRuntime(
                     fetchBridge.execute(reqJson)
                 }
 
-                quickJs.evaluate<Any?>(LnReaderJsBootstrap.SCRIPT, filename = "noveldl-bootstrap.js")
+                quickJs.evaluate<Any?>(
+                    LnReaderJsBootstrap.loadScript(context),
+                    filename = "noveldl-bootstrap.js",
+                )
 
                 val escapedScript = json.encodeToString(scriptCode)
                 val metadataJson = quickJs.evaluate<String>(

@@ -122,6 +122,12 @@ android {
         disable += setOf("GradleDependency", "NewerVersionAvailable")
     }
 
+    sourceSets {
+        getByName("test") {
+            resources.srcDir("src/main/res/raw")
+        }
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
