@@ -30,15 +30,30 @@ class AppErrorTest {
     @Test
     fun mapsHttpStatusPluginRuntimeExceptionToNetworkError() {
         val runtimeError = PluginRuntimeException(
-            message = "HTTP 503",
-            httpStatus = 503,
+            message = "HTTP 500",
+            httpStatus = 500,
         )
 
         val mapped = AppError.fromThrowable(runtimeError)
 
         assertTrue(mapped is AppError.Network)
         assertFalse(mapped.isCloudflareChallenge)
-        assertEquals(503, (mapped as AppError.Network).httpStatus)
+        assertEquals(500, (mapped as AppError.Network).httpStatus)
+    }
+
+    @Test
+    fun mapsHttp503PluginRuntimeExceptionToCloudflareError() {
+        val runtimeError = PluginRuntimeException(
+            message = "HTTP 503",
+            httpStatus = 503,
+            url = "https://example.test/chapter/1",
+        )
+
+        val mapped = AppError.fromThrowable(runtimeError)
+
+        assertTrue(mapped is AppError.Cloudflare)
+        assertTrue(mapped.isCloudflareChallenge)
+        assertEquals("https://example.test/chapter/1", mapped.challengeUrlOr(""))
     }
 
     @Test
