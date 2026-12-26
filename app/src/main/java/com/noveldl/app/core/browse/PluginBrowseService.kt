@@ -3,6 +3,8 @@ package com.noveldl.app.core.browse
 import com.noveldl.app.core.common.AppError
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.logging.AppLogger
+import com.noveldl.app.core.logging.LogCorrelation
+import com.noveldl.app.core.logging.withLogCorrelation
 import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.NovelItem
@@ -262,7 +264,10 @@ open class PluginBrowseService @Inject constructor(
         }
     }
 
-    private inline fun <T> runSuspendCatching(operation: String, block: () -> T): Result<T> =
+    private suspend fun <T> runSuspendCatching(
+        operation: String,
+        block: suspend () -> T,
+    ): Result<T> = withLogCorrelation(LogCorrelation.current() ?: LogCorrelation.newId("browse")) {
         try {
             Result.success(block())
         } catch (e: CancellationException) {
@@ -280,6 +285,7 @@ open class PluginBrowseService @Inject constructor(
             }
             Result.failure(AppError.fromThrowable(e))
         }
+    }
 
     private fun normalizeNovelItem(item: NovelItem, site: String): NovelItem =
         item.copy(

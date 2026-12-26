@@ -11,10 +11,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ThreadContextElement
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 import java.time.Instant
@@ -22,9 +24,12 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.IdentityHashMap
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 enum class LogLevel(val shortLabel: String, val displayLabel: String) {
     DEBUG("D", "Debug"),
@@ -45,8 +50,66 @@ data class LogEntry(
     val level: LogLevel,
     val tag: String,
     val message: String,
+    val correlationId: String? = null,
 ) {
-    fun formatLine(): String = "$timestampUtc [${level.shortLabel}] $tag: $message"
+    fun formatLine(): String = if (correlationId.isNullOrBlank()) {
+        "$timestampUtc [${level.shortLabel}] $tag: $message"
+    } else {
+        "$timestampUtc [${level.shortLabel}] [corr=$correlationId] $tag: $message"
+    }
+}
+
+/**
+ * Coroutine-scoped and thread-local correlation ID propagation so browse operations,
+ * download jobs, and downstream synchronous OkHttp interceptors share one trace ID.
+ */
+object LogCorrelation {
+    private val threadLocal = ThreadLocal<String?>()
+
+    fun current(): String? = threadLocal.get()
+
+    fun newId(prefix: String = "req"): String {
+        val cleanPrefix = prefix.trim().ifEmpty { "req" }
+        return "$cleanPrefix-${UUID.randomUUID().toString().take(8)}"
+    }
+
+    internal fun set(id: String?): String? {
+        val previous = threadLocal.get()
+        if (id.isNullOrBlank()) {
+            threadLocal.remove()
+        } else {
+            threadLocal.set(id)
+        }
+        return previous
+    }
+
+    internal fun restore(previous: String?) {
+        if (previous.isNullOrBlank()) {
+            threadLocal.remove()
+        } else {
+            threadLocal.set(previous)
+        }
+    }
+}
+
+class LogCorrelationElement(
+    val correlationId: String,
+) : ThreadContextElement<String?>, AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<LogCorrelationElement>
+
+    override fun updateThreadContext(context: CoroutineContext): String? =
+        LogCorrelation.set(correlationId)
+
+    override fun restoreThreadContext(context: CoroutineContext, oldState: String?) {
+        LogCorrelation.restore(oldState)
+    }
+}
+
+suspend fun <T> withLogCorrelation(
+    correlationId: String = LogCorrelation.newId(),
+    block: suspend () -> T,
+): T = withContext(LogCorrelationElement(correlationId)) {
+    block()
 }
 
 /**
@@ -173,8 +236,10 @@ class AppLogBuffer(
         message: String,
         throwable: Throwable? = null,
         timestamp: Instant = Instant.now(),
+        correlationId: String? = null,
     ): LogEntry {
         val cleanTag = tag.trim().ifBlank { "App" }
+        val cleanCorrelationId = correlationId?.trim()?.takeIf { it.isNotEmpty() }
         val baseMessage = LogRedactor.redact(message.trim())
         val fullMessage = if (throwable != null) {
             val stack = formatThrowable(throwable)
@@ -189,6 +254,7 @@ class AppLogBuffer(
             level = level,
             tag = cleanTag,
             message = fullMessage,
+            correlationId = cleanCorrelationId,
         )
 
         synchronized(lock) {
@@ -213,8 +279,9 @@ class AppLogBuffer(
                         id = idCounter.incrementAndGet(),
                         timestampUtc = match.groupValues[1],
                         level = LogLevel.fromShortLabel(match.groupValues[2]),
-                        tag = match.groupValues[3],
-                        message = LogRedactor.redact(match.groupValues[4]),
+                        tag = match.groupValues[4],
+                        message = LogRedactor.redact(match.groupValues[5]),
+                        correlationId = match.groupValues[3].takeIf { it.isNotBlank() },
                     ),
                 )
             } else if (parsed.isNotEmpty()) {
@@ -262,7 +329,7 @@ class AppLogBuffer(
                 .withZone(ZoneOffset.UTC)
 
         private val LINE_REGEX =
-            Regex("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) \\[([DIWE])] ([^:]+): (.*)$")
+            Regex("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) \\[([DIWE])] (?:\\[corr=([^\\]]+)] )?([^:]+): (.*)$")
 
         fun formatEntries(entries: List<LogEntry>, header: String? = null): String = buildString {
             if (!header.isNullOrBlank()) {
@@ -327,18 +394,34 @@ open class AppLogger @Inject constructor(
         ioScope.launch { loadPersistedLogs() }
     }
 
-    fun d(tag: String, message: String) = log(LogLevel.DEBUG, tag, message, null)
+    fun d(tag: String, message: String, correlationId: String? = LogCorrelation.current()) =
+        log(LogLevel.DEBUG, tag, message, null, correlationId)
 
-    fun i(tag: String, message: String) = log(LogLevel.INFO, tag, message, null)
+    fun i(tag: String, message: String, correlationId: String? = LogCorrelation.current()) =
+        log(LogLevel.INFO, tag, message, null, correlationId)
 
-    fun w(tag: String, message: String, throwable: Throwable? = null) =
-        log(LogLevel.WARN, tag, message, throwable)
+    fun w(
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+        correlationId: String? = LogCorrelation.current(),
+    ) = log(LogLevel.WARN, tag, message, throwable, correlationId)
 
-    fun e(tag: String, message: String, throwable: Throwable? = null) =
-        log(LogLevel.ERROR, tag, message, throwable)
+    fun e(
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+        correlationId: String? = LogCorrelation.current(),
+    ) = log(LogLevel.ERROR, tag, message, throwable, correlationId)
 
-    fun log(level: LogLevel, tag: String, message: String, throwable: Throwable? = null) {
-        logInternal(level, tag, message, throwable, synchronousPersist = false)
+    fun log(
+        level: LogLevel,
+        tag: String,
+        message: String,
+        throwable: Throwable? = null,
+        correlationId: String? = LogCorrelation.current(),
+    ) {
+        logInternal(level, tag, message, throwable, correlationId, synchronousPersist = false)
     }
 
     private fun logInternal(
@@ -346,9 +429,16 @@ open class AppLogger @Inject constructor(
         tag: String,
         message: String,
         throwable: Throwable?,
+        correlationId: String?,
         synchronousPersist: Boolean,
     ) {
-        val entry = buffer.append(level, tag, message, throwable)
+        val entry = buffer.append(
+            level = level,
+            tag = tag,
+            message = message,
+            throwable = throwable,
+            correlationId = correlationId,
+        )
         if (synchronousPersist) {
             persistEntry(entry)
         } else {
@@ -486,6 +576,7 @@ open class AppLogger @Inject constructor(
                     tag = "Crash",
                     message = "Uncaught exception on thread '${thread.name}'",
                     throwable = throwable,
+                    correlationId = LogCorrelation.current(),
                     synchronousPersist = true,
                 )
             }

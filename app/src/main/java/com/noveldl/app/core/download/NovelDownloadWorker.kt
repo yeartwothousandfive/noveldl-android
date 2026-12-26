@@ -9,6 +9,8 @@ import com.noveldl.app.core.database.entity.DownloadChapterEntity
 import com.noveldl.app.core.database.entity.DownloadChapterStatus
 import com.noveldl.app.core.database.entity.DownloadJobEntity
 import com.noveldl.app.core.database.entity.DownloadJobStatus
+import com.noveldl.app.core.logging.LogCorrelation
+import com.noveldl.app.core.logging.withLogCorrelation
 import com.noveldl.app.core.preferences.UserSettings
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -37,8 +39,11 @@ class NovelDownloadWorker @AssistedInject constructor(
 
         while (!isStopped) {
             val nextJob = params.jobDao.getNextQueuedJob() ?: break
+            val correlationId = LogCorrelation.newId("job-${nextJob.id}")
             try {
-                processJob(nextJob)
+                withLogCorrelation(correlationId) {
+                    processJob(nextJob)
+                }
             } catch (e: CancellationException) {
                 params.progressTracker.clearJob(nextJob.id)
                 requeueIfStillActive(nextJob.id)

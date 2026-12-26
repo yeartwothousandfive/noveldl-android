@@ -2,6 +2,7 @@ package com.noveldl.app.core.network
 
 import android.content.Context
 import com.noveldl.app.core.logging.AppLogger
+import com.noveldl.app.core.logging.LogCorrelation
 import com.noveldl.app.core.logging.LogLevel
 import dagger.Module
 import dagger.Provides
@@ -88,6 +89,7 @@ object NetworkModule {
         .addInterceptor(UserAgentInterceptor(userAgentProvider))
         .addInterceptor { chain ->
             val request = chain.request()
+            val correlationId = LogCorrelation.current()
             val queryPart = request.url.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
             val target = "${request.method} ${request.url.host}${request.url.encodedPath}$queryPart"
             val startedAtMs = System.currentTimeMillis()
@@ -103,14 +105,16 @@ object NetworkModule {
                     level = level,
                     tag = "HTTP",
                     message = "$target -> ${response.code} (${elapsedMs}ms)",
+                    correlationId = correlationId,
                 )
                 response
             } catch (ioe: IOException) {
                 if (!chain.call().isCanceled()) {
                     val elapsedMs = System.currentTimeMillis() - startedAtMs
                     appLogger.e(
-                        "HTTP",
-                        "$target failed after ${elapsedMs}ms (${ioe.javaClass.simpleName}: ${ioe.message})",
+                        tag = "HTTP",
+                        message = "$target failed after ${elapsedMs}ms (${ioe.javaClass.simpleName}: ${ioe.message})",
+                        correlationId = correlationId,
                     )
                 }
                 throw ioe

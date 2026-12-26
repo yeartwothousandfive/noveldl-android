@@ -38,8 +38,8 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 026 | Redact URLs/PII from exported diagnostic logs | 8 | P1 | M | 005 | DONE |
 | 027 | Block localhost/private IP ranges in plugin fetch (SSRF) | 8 | P2 | M | 004 | DONE |
 | 028 | Fix job-deletion race with worker writes; prune orphaned exports | 8 | P2 | M | 009 | DONE |
-| 029 | Instrumented/integration tests on WorkManager→Room→plugin boundary | 9 | P2 | L | 009, 012 | TODO |
-| 030 | Add correlation IDs to logs across request boundaries | 9 | P2 | S–M | 005 | TODO |
+| 029 | Instrumented/integration tests on WorkManager→Room→plugin boundary | 9 | P2 | L | 009, 012 | DONE |
+| 030 | Add correlation IDs to logs across request boundaries | 9 | P2 | S–M | 005 | DONE |
 | 031 | Publish plugin runtime JS API reference doc (docs/plugin-api.md) | 10 | P2 | M | — | TODO |
 | 032 | Add ADRs for contested design choices | 10 | P3 | L | — | TODO |
 | 033 | Export/backup for plugin repositories and installed scripts | 10 | P3 | M | — | TODO |
