@@ -22,11 +22,11 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 010 | Characterization tests: PluginBrowseService | 4 | P1 | M | 001 | DONE |
 | 011 | Room schema migration tests (all five DAOs) | 4 | P1 | M | 001 | DONE |
 | 012 | ViewModel/UI-layer tests (all five ViewModels) | 4 | P1 | M | 001 | DONE |
-| 013 | Repository/use-case layer: UI stops importing DAOs/entities | 5 | P1 | M–L | 009, 012 | TODO |
-| 014 | Split NovelDownloadWorker god object into focused classes | 5 | P1 | M | 009, 012 | TODO |
-| 015 | Extract embedded JS from LnReaderJsBootstrap into raw resource | 5 | P2 | S–M | 001 | TODO |
-| 016 | Unify error handling to one model across layers | 5 | P2 | M | 013 | TODO |
-| 017 | Split NovelCoverCard junk drawer into focused components | 5 | P3 | S | 001 | TODO |
+| 013 | Repository/use-case layer: UI stops importing DAOs/entities | 5 | P1 | M–L | 009, 012 | DONE |
+| 014 | Split NovelDownloadWorker god object into focused classes | 5 | P1 | M | 009, 012 | DONE |
+| 015 | Extract embedded JS from LnReaderJsBootstrap into raw resource | 5 | P2 | S–M | 001 | DONE |
+| 016 | Unify error handling to one model across layers | 5 | P2 | M | 013 | DONE |
+| 017 | Split NovelCoverCard junk drawer into focused components | 5 | P3 | S | 001 | DONE |
 | 018 | Pin quickjs-kt alpha + thin QuickJs interface abstraction | 6 | P1 | M | 001 | TODO |
 | 019 | Migrate work-runtime-ktx to work-runtime | 6 | P2 | S–M | 001 | TODO |
 | 020 | Add size-capped OkHttp HTTP response cache | 7 | P1 | S | 001 | TODO |
