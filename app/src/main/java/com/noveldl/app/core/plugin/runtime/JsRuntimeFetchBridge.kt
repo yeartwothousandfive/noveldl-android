@@ -168,18 +168,20 @@ internal class JsRuntimeFetchBridge(
     } else {
         okHttpClient.newBuilder()
             .dns(
-                Dns { hostname ->
-                    if (SsrfGuard.isBlockedHostName(hostname)) {
-                        throw BlockedHostException(hostname)
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        if (SsrfGuard.isBlockedHostName(hostname)) {
+                            throw BlockedHostException(hostname)
+                        }
+                        val resolved = dnsResolver(hostname)
+                        if (resolved.isEmpty()) {
+                            throw UnknownHostException("Unable to resolve host '$hostname'")
+                        }
+                        if (resolved.any { SsrfGuard.isPrivateOrReservedAddress(it) }) {
+                            throw BlockedHostException(hostname)
+                        }
+                        return resolved.toList()
                     }
-                    val resolved = dnsResolver(hostname)
-                    if (resolved.isEmpty()) {
-                        throw UnknownHostException("Unable to resolve host '$hostname'")
-                    }
-                    if (resolved.any { SsrfGuard.isPrivateOrReservedAddress(it) }) {
-                        throw BlockedHostException(hostname)
-                    }
-                    resolved.toList()
                 },
             )
             .build()
