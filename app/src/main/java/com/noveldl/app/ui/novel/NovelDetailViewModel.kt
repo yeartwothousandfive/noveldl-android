@@ -17,10 +17,12 @@ import com.noveldl.app.core.preferences.AppPreferences
 import com.noveldl.app.core.preferences.UserSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -68,7 +70,7 @@ data class NovelDetailUiState(
     val snackbarShowQueueAction: Boolean = false,
 )
 
-private data class NovelDetailStateInternal(
+internal data class NovelDetailStateInternal(
     val pluginId: String = "",
     val novelPath: String = "",
     val plugin: InstalledPlugin? = null,
@@ -103,10 +105,171 @@ private data class NovelDetailStateInternal(
     val snackbarShowQueueAction: Boolean = false,
 )
 
-private enum class WebViewRetryTarget {
+internal enum class WebViewRetryTarget {
     NONE,
     NOVEL_DETAILS,
     CHAPTER_PAGES,
+}
+
+private data class DerivedNovelDetailState(
+    val state: NovelDetailStateInternal,
+    val effectiveTitle: String,
+    val effectiveCover: String?,
+    val visibleChapters: List<IndexedChapter>,
+    val selectionSummary: String,
+    val suggestedFileName: String,
+)
+
+/**
+ * Memoizes expensive chapter filtering/sorting and selection summary/filename derivations
+ * keyed on their exact inputs so non-chapter state updates and unrelated settings changes
+ * avoid re-scanning thousands of chapters.
+ */
+internal class ChapterDerivedStateMemoizer {
+    private var cachedChapters: List<ChapterItem>? = null
+    private var cachedFilter: String? = null
+    private var cachedSortAscending: Boolean? = null
+    private var cachedVisibleChapters: List<IndexedChapter> = emptyList()
+
+    private var cachedTitle: String? = null
+    private var cachedSelectedIndices: Set<Int>? = null
+    private var cachedChapterCount: Int = -1
+    private var cachedSelectionSummary: String = "No chapters selected"
+    private var cachedSuggestedFileName: String = ""
+
+    var visibleChaptersComputeCount: Int = 0
+        private set
+
+    var selectionDerivedComputeCount: Int = 0
+        private set
+
+    @Synchronized
+    fun visibleChapters(
+        chapters: List<ChapterItem>,
+        rawFilterQuery: String,
+        sortAscending: Boolean,
+    ): List<IndexedChapter> {
+        val trimmedFilter = rawFilterQuery.trim()
+        val sameChapters = cachedChapters === chapters || cachedChapters == chapters
+        if (sameChapters && cachedFilter == trimmedFilter && cachedSortAscending == sortAscending) {
+            return cachedVisibleChapters
+        }
+        visibleChaptersComputeCount++
+        val indexed = chapters.mapIndexed { idx, ch -> IndexedChapter(idx, ch) }
+        val filtered = if (trimmedFilter.isEmpty()) {
+            indexed
+        } else {
+            indexed.filter { item ->
+                item.chapter.name.contains(trimmedFilter, ignoreCase = true) ||
+                    (item.index + 1).toString() == trimmedFilter
+            }
+        }
+        val visible = if (sortAscending) filtered else filtered.asReversed()
+        cachedChapters = chapters
+        cachedFilter = trimmedFilter
+        cachedSortAscending = sortAscending
+        cachedVisibleChapters = visible
+        return visible
+    }
+
+    @Synchronized
+    fun selectionDerived(
+        effectiveTitle: String,
+        selectedIndices: Set<Int>,
+        chapterCount: Int,
+    ): Pair<String, String> {
+        val sameSelection = cachedSelectedIndices === selectedIndices ||
+            cachedSelectedIndices == selectedIndices
+        if (cachedTitle == effectiveTitle && sameSelection && cachedChapterCount == chapterCount) {
+            return cachedSelectionSummary to cachedSuggestedFileName
+        }
+        selectionDerivedComputeCount++
+        val summary = ChapterRangeSelector.formatSelectionSummary(selectedIndices, chapterCount)
+        val fileName = ChapterRangeSelector.buildSuggestedFileName(
+            novelTitle = effectiveTitle,
+            selectedIndices = selectedIndices,
+            totalCount = chapterCount,
+        )
+        cachedTitle = effectiveTitle
+        cachedSelectedIndices = selectedIndices
+        cachedChapterCount = chapterCount
+        cachedSelectionSummary = summary
+        cachedSuggestedFileName = fileName
+        return summary to fileName
+    }
+}
+
+internal fun buildNovelDetailUiStateFlow(
+    internalState: Flow<NovelDetailStateInternal>,
+    settingsFlow: Flow<UserSettings>,
+    memoizer: ChapterDerivedStateMemoizer = ChapterDerivedStateMemoizer(),
+): Flow<NovelDetailUiState> {
+    val derivedInternal: Flow<DerivedNovelDetailState> = internalState.map { state ->
+        val effectiveTitle = state.novel?.name?.takeIf { it.isNotBlank() }
+            ?: state.initialName.ifBlank { "Novel Preview" }
+        val effectiveCover = state.novel?.cover?.takeIf { it.isNotBlank() } ?: state.initialCover
+        val visible = memoizer.visibleChapters(
+            chapters = state.chapters,
+            rawFilterQuery = state.chapterFilterQuery,
+            sortAscending = state.sortAscending,
+        )
+        val (selectionSummary, suggestedFileName) = memoizer.selectionDerived(
+            effectiveTitle = effectiveTitle,
+            selectedIndices = state.selectedIndices,
+            chapterCount = state.chapters.size,
+        )
+        DerivedNovelDetailState(
+            state = state,
+            effectiveTitle = effectiveTitle,
+            effectiveCover = effectiveCover,
+            visibleChapters = visible,
+            selectionSummary = selectionSummary,
+            suggestedFileName = suggestedFileName,
+        )
+    }
+
+    return combine(derivedInternal, settingsFlow) { derived, settings ->
+        val state = derived.state
+        NovelDetailUiState(
+            pluginId = state.pluginId,
+            novelPath = state.novelPath,
+            plugin = state.plugin,
+            title = derived.effectiveTitle,
+            coverUrl = derived.effectiveCover,
+            resolvedUrl = state.resolvedUrl,
+            novel = state.novel,
+            chapters = state.chapters,
+            visibleChapters = derived.visibleChapters,
+            selectedIndices = state.selectedIndices,
+            selectionSummary = derived.selectionSummary,
+            rangeStartInput = state.rangeStartInput,
+            rangeEndInput = state.rangeEndInput,
+            rangeError = state.rangeError,
+            chapterFilterQuery = state.chapterFilterQuery,
+            sortAscending = state.sortAscending,
+            isLoading = state.isLoading,
+            isLoadingChapterPages = state.isLoadingChapterPages,
+            loadedChapterPages = state.loadedChapterPages,
+            totalChapterPages = state.totalChapterPages,
+            chapterPagesError = state.chapterPagesError,
+            isChapterPagesCloudflare = state.isChapterPagesCloudflare,
+            chapterPagesChallengeUrl = state.chapterPagesChallengeUrl,
+            errorMessage = state.errorMessage,
+            isCloudflareError = state.isCloudflareError,
+            challengeUrl = state.challengeUrl,
+            webViewUrl = state.webViewUrl,
+            settings = settings,
+            estimatedVolumeCount = ChapterRangeSelector.estimateVolumeCount(
+                selectedCount = state.selectedIndices.size,
+                chaptersPerVolume = settings.chaptersPerVolume,
+            ),
+            suggestedFileName = derived.suggestedFileName,
+            selectedParallelParts = state.parallelPartsOverride ?: settings.parallelConnections,
+            isEnqueueing = state.isEnqueueing,
+            snackbarMessage = state.snackbarMessage,
+            snackbarShowQueueAction = state.snackbarShowQueueAction,
+        )
+    }
 }
 
 @HiltViewModel
@@ -133,74 +296,13 @@ class NovelDetailViewModel @Inject constructor(
 
     private var loadJob: Job? = null
     private var pagesJob: Job? = null
+    private val derivedStateMemoizer = ChapterDerivedStateMemoizer()
 
-    val uiState: StateFlow<NovelDetailUiState> = combine(
-        internal,
-        appPreferences.settings,
-    ) { state, settings ->
-        val effectiveTitle = state.novel?.name?.takeIf { it.isNotBlank() }
-            ?: state.initialName.ifBlank { "Novel Preview" }
-        val effectiveCover = state.novel?.cover?.takeIf { it.isNotBlank() } ?: state.initialCover
-        val filter = state.chapterFilterQuery.trim()
-
-        val indexed = state.chapters.mapIndexed { idx, ch -> IndexedChapter(idx, ch) }
-        val filtered = if (filter.isEmpty()) {
-            indexed
-        } else {
-            indexed.filter { item ->
-                item.chapter.name.contains(filter, ignoreCase = true) ||
-                    (item.index + 1).toString() == filter
-            }
-        }
-        val visible = if (state.sortAscending) filtered else filtered.asReversed()
-
-        NovelDetailUiState(
-            pluginId = state.pluginId,
-            novelPath = state.novelPath,
-            plugin = state.plugin,
-            title = effectiveTitle,
-            coverUrl = effectiveCover,
-            resolvedUrl = state.resolvedUrl,
-            novel = state.novel,
-            chapters = state.chapters,
-            visibleChapters = visible,
-            selectedIndices = state.selectedIndices,
-            selectionSummary = ChapterRangeSelector.formatSelectionSummary(
-                state.selectedIndices,
-                state.chapters.size,
-            ),
-            rangeStartInput = state.rangeStartInput,
-            rangeEndInput = state.rangeEndInput,
-            rangeError = state.rangeError,
-            chapterFilterQuery = state.chapterFilterQuery,
-            sortAscending = state.sortAscending,
-            isLoading = state.isLoading,
-            isLoadingChapterPages = state.isLoadingChapterPages,
-            loadedChapterPages = state.loadedChapterPages,
-            totalChapterPages = state.totalChapterPages,
-            chapterPagesError = state.chapterPagesError,
-            isChapterPagesCloudflare = state.isChapterPagesCloudflare,
-            chapterPagesChallengeUrl = state.chapterPagesChallengeUrl,
-            errorMessage = state.errorMessage,
-            isCloudflareError = state.isCloudflareError,
-            challengeUrl = state.challengeUrl,
-            webViewUrl = state.webViewUrl,
-            settings = settings,
-            estimatedVolumeCount = ChapterRangeSelector.estimateVolumeCount(
-                selectedCount = state.selectedIndices.size,
-                chaptersPerVolume = settings.chaptersPerVolume,
-            ),
-            suggestedFileName = ChapterRangeSelector.buildSuggestedFileName(
-                novelTitle = effectiveTitle,
-                selectedIndices = state.selectedIndices,
-                totalCount = state.chapters.size,
-            ),
-            selectedParallelParts = state.parallelPartsOverride ?: settings.parallelConnections,
-            isEnqueueing = state.isEnqueueing,
-            snackbarMessage = state.snackbarMessage,
-            snackbarShowQueueAction = state.snackbarShowQueueAction,
-        )
-    }.stateIn(
+    val uiState: StateFlow<NovelDetailUiState> = buildNovelDetailUiStateFlow(
+        internalState = internal,
+        settingsFlow = appPreferences.settings,
+        memoizer = derivedStateMemoizer,
+    ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = NovelDetailUiState(

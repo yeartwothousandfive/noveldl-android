@@ -1278,6 +1278,30 @@
     }
   };
 
+  function normalizeCatalogPage(result) {
+    if (Array.isArray(result)) {
+      return { items: result, hasMorePages: null, totalPages: null };
+    }
+    if (result && typeof result === 'object') {
+      var items = Array.isArray(result.novels)
+        ? result.novels
+        : (Array.isArray(result.items) ? result.items : []);
+      var hasMore = null;
+      if (typeof result.hasNextPage === 'boolean') {
+        hasMore = result.hasNextPage;
+      } else if (typeof result.hasMorePages === 'boolean') {
+        hasMore = result.hasMorePages;
+      } else if (typeof result.hasMore === 'boolean') {
+        hasMore = result.hasMore;
+      }
+      var totalPages = (typeof result.totalPages === 'number' && isFinite(result.totalPages))
+        ? Math.floor(result.totalPages)
+        : null;
+      return { items: items, hasMorePages: hasMore, totalPages: totalPages };
+    }
+    return { items: [], hasMorePages: false, totalPages: null };
+  }
+
   global.__invokePopular = async function(pageNo, showLatest, filtersJson) {
     try {
       var opts = {
@@ -1285,7 +1309,20 @@
         filters: buildPopularFilters(global.__plugin && global.__plugin.filters, filtersJson),
       };
       var result = await global.__plugin.popularNovels(pageNo, opts);
-      return JSON.stringify({ __ok: true, data: Array.isArray(result) ? result : [] });
+      return JSON.stringify({ __ok: true, data: normalizeCatalogPage(result).items });
+    } catch (err) {
+      return wrapError(err);
+    }
+  };
+
+  global.__invokePopularPage = async function(pageNo, showLatest, filtersJson) {
+    try {
+      var opts = {
+        showLatestNovels: !!showLatest,
+        filters: buildPopularFilters(global.__plugin && global.__plugin.filters, filtersJson),
+      };
+      var result = await global.__plugin.popularNovels(pageNo, opts);
+      return JSON.stringify({ __ok: true, data: normalizeCatalogPage(result) });
     } catch (err) {
       return wrapError(err);
     }
@@ -1294,7 +1331,16 @@
   global.__invokeSearch = async function(searchTerm, pageNo) {
     try {
       var result = await global.__plugin.searchNovels(String(searchTerm), pageNo);
-      return JSON.stringify({ __ok: true, data: Array.isArray(result) ? result : [] });
+      return JSON.stringify({ __ok: true, data: normalizeCatalogPage(result).items });
+    } catch (err) {
+      return wrapError(err);
+    }
+  };
+
+  global.__invokeSearchPage = async function(searchTerm, pageNo) {
+    try {
+      var result = await global.__plugin.searchNovels(String(searchTerm), pageNo);
+      return JSON.stringify({ __ok: true, data: normalizeCatalogPage(result) });
     } catch (err) {
       return wrapError(err);
     }

@@ -109,10 +109,12 @@ internal class JsRuntimeFetchBridge(
         val method = req.method.trim().uppercase().ifEmpty { "GET" }
         val requestBuilder = Request.Builder().url(httpUrl)
 
+        // Omit a forced Cache-Control header by default so OkHttp's HTTP response cache
+        // honors origin cache/revalidation headers; plugins can still pass Cache-Control
+        // per-request when fresh fetches are required.
         val mergedHeaders = linkedMapOf(
             "Accept" to "*/*",
             "Accept-Language" to "en-US,en;q=0.9",
-            "Cache-Control" to "max-age=0",
             "User-Agent" to userAgentProvider.currentUserAgent(),
         )
         // Apply plugin headers case-insensitively so plugin overrides win cleanly.

@@ -41,6 +41,15 @@ data class NovelItem(
 )
 
 @Serializable
+data class PaginatedNovels(
+    val items: List<NovelItem> = emptyList(),
+    val hasMorePages: Boolean = false,
+    val pageNo: Int = 1,
+    val totalPages: Int? = null,
+    val hasExplicitPaginationSignal: Boolean = false,
+)
+
+@Serializable
 data class ChapterItem(
     val name: String = "",
     val path: String = "",

@@ -6,6 +6,7 @@ import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PaginatedNovels
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
@@ -85,7 +86,7 @@ open class PluginBrowseService @Inject constructor(
         pageNo: Int,
         showLatest: Boolean,
         filtersJson: String? = null,
-    ): Result<List<NovelItem>> = fetchPopularNovelsInternal(
+    ): Result<PaginatedNovels> = fetchPopularNovelsInternal(
         pluginId = pluginId,
         pageNo = pageNo,
         showLatest = showLatest,
@@ -95,7 +96,7 @@ open class PluginBrowseService @Inject constructor(
 
     /**
      * Loads plugin filter definitions and fetches popular/latest novels inside a single
-     * QuickJS session so initial screen startup does not spawn concurrent VMs. Invokes
+     * cached QuickJS session so initial screen startup does not spawn concurrent VMs. Invokes
      * [onFiltersLoaded] before the catalog network request so filters stay available even
      * if the catalog fetch fails.
      */
@@ -105,7 +106,7 @@ open class PluginBrowseService @Inject constructor(
         showLatest: Boolean,
         filtersJson: String? = null,
         onFiltersLoaded: (List<PluginFilterDefinition>) -> Unit,
-    ): Result<List<NovelItem>> = fetchPopularNovelsInternal(
+    ): Result<PaginatedNovels> = fetchPopularNovelsInternal(
         pluginId = pluginId,
         pageNo = pageNo,
         showLatest = showLatest,
@@ -119,22 +120,22 @@ open class PluginBrowseService @Inject constructor(
         showLatest: Boolean,
         filtersJson: String?,
         onFiltersLoaded: ((List<PluginFilterDefinition>) -> Unit)?,
-    ): Result<List<NovelItem>> = runSuspendCatching("popularNovels($pluginId, p=$pageNo)") {
+    ): Result<PaginatedNovels> = runSuspendCatching("popularNovels($pluginId, p=$pageNo)") {
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        jsRuntime.openSession(pluginId, script, signature = plugin.signature).use { session ->
+        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
             if (onFiltersLoaded != null) {
                 runCatching { session.getFilters() }.getOrNull()?.let(onFiltersLoaded)
             }
-            val raw = session.popularNovels(
+            val raw = session.popularNovelsPage(
                 pageNo = pageNo,
                 options = PopularNovelsOptions(
                     showLatestNovels = showLatest,
                     filtersJson = filtersJson,
                 ),
             )
-            raw.map { normalizeNovelItem(it, plugin.site) }
+            raw.copy(items = raw.items.map { normalizeNovelItem(it, plugin.site) })
         }
     }
 
@@ -142,20 +143,26 @@ open class PluginBrowseService @Inject constructor(
         pluginId: String,
         query: String,
         pageNo: Int,
-    ): Result<List<NovelItem>> = runSuspendCatching("searchNovels($pluginId, p=$pageNo)") {
+    ): Result<PaginatedNovels> = runSuspendCatching("searchNovels($pluginId, p=$pageNo)") {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@runSuspendCatching emptyList()
+        if (trimmed.isEmpty()) {
+            return@runSuspendCatching PaginatedNovels(
+                items = emptyList(),
+                hasMorePages = false,
+                pageNo = pageNo,
+                hasExplicitPaginationSignal = true,
+            )
+        }
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        val raw = jsRuntime.searchNovels(
-            pluginId = pluginId,
-            scriptCode = script,
-            searchTerm = trimmed,
-            pageNo = pageNo,
-            signature = plugin.signature,
-        )
-        raw.map { normalizeNovelItem(it, plugin.site) }
+        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
+            val raw = session.searchNovelsPage(
+                searchTerm = trimmed,
+                pageNo = pageNo,
+            )
+            raw.copy(items = raw.items.map { normalizeNovelItem(it, plugin.site) })
+        }
     }
 
     /**
@@ -177,7 +184,7 @@ open class PluginBrowseService @Inject constructor(
                     val outcome = semaphore.withPermit {
                         currentCoroutineContext().ensureActive()
                         try {
-                            val novels = searchNovels(plugin.id, trimmed, pageNo = 1).getOrThrow()
+                            val novels = searchNovels(plugin.id, trimmed, pageNo = 1).getOrThrow().items
                             GlobalSearchPluginOutcome.Success(novels)
                         } catch (e: CancellationException) {
                             throw e
@@ -209,7 +216,7 @@ open class PluginBrowseService @Inject constructor(
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
 
-        jsRuntime.openSession(pluginId, script, signature = plugin.signature).use { session ->
+        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
             val rawNovel = session.parseNovel(novelPath)
             val resolvedUrl = runCatching {
                 session.resolveUrl(novelPath, isNovel = true)
@@ -232,8 +239,8 @@ open class PluginBrowseService @Inject constructor(
     }
 
     /**
-     * Fetches paginated chapters (`startPage..totalPages`) inside a single QuickJS session,
-     * invoking [onPageLoaded] after each page so UI progress updates incrementally.
+     * Fetches paginated chapters (`startPage..totalPages`) reusing the plugin's cached QuickJS
+     * session, invoking [onPageLoaded] after each page so UI progress updates incrementally.
      */
     open suspend fun fetchChapterPages(
         pluginId: String,
@@ -246,7 +253,7 @@ open class PluginBrowseService @Inject constructor(
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        jsRuntime.openSession(pluginId, script, signature = plugin.signature).use { session ->
+        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
             for (page in startPage..totalPages) {
                 currentCoroutineContext().ensureActive()
                 val sourcePage = session.parsePage(novelPath, page.toString())

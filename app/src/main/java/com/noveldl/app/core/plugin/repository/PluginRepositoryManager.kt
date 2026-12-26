@@ -23,6 +23,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -50,6 +51,8 @@ open class PluginRepositoryManager @Inject constructor(
     private val json: Json,
     private val logger: AppLogger,
 ) {
+    private val scriptCache = ConcurrentHashMap<String, String>()
+
     fun observeRepositories(): Flow<List<PluginRepository>> =
         repositoryDao.observeAll().map { list -> list.map { it.toDomain() } }
 
@@ -220,6 +223,8 @@ open class PluginRepositoryManager @Inject constructor(
                 updatedAt = now,
             )
             installedPluginDao.upsert(entity)
+            scriptCache[entity.id] = scriptCode
+            jsRuntime.invalidateSession(entity.id)
             logger.i("Plugins", "Installed plugin '${entity.name}' (${entity.id} v${entity.version})")
             entity.toDomain()
         }.onFailure { err ->
@@ -283,6 +288,8 @@ open class PluginRepositoryManager @Inject constructor(
             updatedAt = now,
         )
         installedPluginDao.upsert(entity)
+        scriptCache[entity.id] = rawScript
+        jsRuntime.invalidateSession(entity.id)
         logger.i("Plugins", "Imported local plugin '${entity.name}' (${entity.id} v${entity.version})")
         entity.toDomain()
     }.onFailure { err ->
@@ -291,6 +298,8 @@ open class PluginRepositoryManager @Inject constructor(
 
     suspend fun uninstallPlugin(pluginId: String) {
         val existing = installedPluginDao.getById(pluginId)
+        scriptCache.remove(pluginId)
+        jsRuntime.invalidateSession(pluginId)
         withContext(Dispatchers.IO) {
             scriptStorage.deleteScript(pluginId, existing?.scriptPath)
             keyValueStore.clearPlugin(pluginId)
@@ -300,11 +309,14 @@ open class PluginRepositoryManager @Inject constructor(
     }
 
     suspend fun readInstalledPluginScript(pluginId: String): Result<String> = runCatching {
+        scriptCache[pluginId]?.let { return@runCatching it }
         val installed = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
-        withContext(Dispatchers.IO) {
+        val script = withContext(Dispatchers.IO) {
             scriptStorage.readScript(installed.scriptPath)
         }
+        scriptCache[pluginId] = script
+        script
     }
 
     private suspend fun downloadText(url: String, maxBytes: Int): String =

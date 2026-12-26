@@ -11,8 +11,11 @@ import java.io.File
 class TestContext(
     private val filesDirOverride: File,
     private val packageNameOverride: String = "com.noveldl.app.test",
+    private val cacheDirOverride: File = File(filesDirOverride, "cache").apply { mkdirs() },
 ) : ContextWrapper(null) {
     override fun getFilesDir(): File = filesDirOverride
+
+    override fun getCacheDir(): File = cacheDirOverride
 
     override fun getPackageName(): String = packageNameOverride
 

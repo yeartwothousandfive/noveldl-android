@@ -35,6 +35,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -248,7 +249,9 @@ class PluginBrowseServiceTest {
         val result = service.searchNovels(pluginId = "missing", query = "   ", pageNo = 1)
 
         assertTrue(result.isSuccess)
-        assertEquals(emptyList<Any>(), result.getOrNull())
+        val page = result.getOrThrow()
+        assertEquals(emptyList<Any>(), page.items)
+        assertFalse(page.hasMorePages)
     }
 
     @Test
@@ -275,10 +278,13 @@ class PluginBrowseServiceTest {
         val result = service.searchNovels(plugin.id, query = "Star", pageNo = 1)
 
         assertTrue(result.isSuccess)
-        val novels = result.getOrThrow()
+        val page = result.getOrThrow()
+        val novels = page.items
         assertEquals(1, novels.size)
         assertEquals("Star Forge", novels[0].name)
         assertEquals("${plugin.site}/img/star.jpg", novels[0].cover)
+        assertTrue(page.hasMorePages)
+        assertFalse(page.hasExplicitPaginationSignal)
     }
 
     @Test
@@ -305,9 +311,64 @@ class PluginBrowseServiceTest {
         val result = service.fetchPopularNovels(plugin.id, pageNo = 1, showLatest = false)
 
         assertTrue(result.isSuccess)
-        val novels = result.getOrThrow()
+        val page = result.getOrThrow()
+        val novels = page.items
         assertEquals("${plugin.site}/img/star.jpg", novels.single().cover)
         assertEquals("/novel/star-forge", novels.single().path)
+        assertTrue(page.hasMorePages)
+        assertFalse(page.hasExplicitPaginationSignal)
+    }
+
+    @Test
+    fun fetchPopularNovelsCarriesExplicitPaginationSignalWhenPluginProvidesIt() = runBlocking {
+        val site = server.url("").toString().trimEnd('/')
+        val paginatedScript = """
+            class PaginatedPlugin {
+              constructor() {
+                this.id = "paginated-plugin";
+                this.name = "Paginated Plugin";
+                this.site = "$site";
+                this.version = "1.0.0";
+                this.icon = "";
+              }
+              async popularNovels(pageNo) {
+                if (pageNo === 1) {
+                  return {
+                    novels: [{ name: "Book One", path: "/novel/1", cover: "/c1.jpg" }],
+                    hasNextPage: true,
+                    totalPages: 2,
+                  };
+                }
+                return {
+                  novels: [{ name: "Book Two", path: "/novel/2", cover: "/c2.jpg" }],
+                  hasNextPage: false,
+                  totalPages: 2,
+                };
+              }
+            }
+            exports.default = new PaginatedPlugin();
+        """.trimIndent()
+        val scriptPath = scriptStorage.saveScript("paginated-plugin", paginatedScript).absolutePath
+        installedDao.upsert(
+            installedPlugin(
+                id = "paginated-plugin",
+                site = site,
+                scriptPath = scriptPath,
+                signature = sign(paginatedScript),
+            ),
+        )
+
+        val page1 = service.fetchPopularNovels("paginated-plugin", pageNo = 1, showLatest = false).getOrThrow()
+        assertEquals(1, page1.items.size)
+        assertTrue(page1.hasExplicitPaginationSignal)
+        assertTrue(page1.hasMorePages)
+        assertEquals(2, page1.totalPages)
+
+        val page2 = service.fetchPopularNovels("paginated-plugin", pageNo = 2, showLatest = false).getOrThrow()
+        assertEquals(1, page2.items.size)
+        assertTrue(page2.hasExplicitPaginationSignal)
+        assertFalse(page2.hasMorePages)
+        assertEquals(2, page2.totalPages)
     }
 
     @Test

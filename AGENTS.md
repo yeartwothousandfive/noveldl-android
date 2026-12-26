@@ -47,7 +47,9 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
 ## Module layout
 
 - `core/browse` — URL auto-matcher (`NovelUrlMatcher`), chapter range parser
-  (`ChapterRangeSelector`), multi-source search (`PluginBrowseService`).
+  (`ChapterRangeSelector`), multi-source search (`PluginBrowseService`, returning
+  `PaginatedNovels` with explicit `hasMorePages` signal when provided by plugins
+  and dedup fallback otherwise).
 - `core/common` — Unified service→UI error model (`AppError`: `Cloudflare`,
   `Network`, `Plugin`, `Unknown`). Keep `PluginRuntimeException` internal to
   the plugin/worker layers; convert at service boundaries via
@@ -70,10 +72,12 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
   `FileProvider` exporter (`EpubExportManager`).
 - `core/logging` — Persistent ring-buffer diagnostic logger with redaction and
   crash capture (`AppLogger`).
-- `core/network` — OkHttp client, `PersistentCookieJar`, `UserAgentProvider`,
-  `CloudflareDetector`.
-- `core/plugin` — Import-only manifest parser, script storage, sandboxed
-  LNReader runtime (`LnReaderJsRuntime`, `JsRuntimeHost` / `QuickJsHost`,
+- `core/network` — Size-capped OkHttp disk cache (50 MB under `cacheDir/http_cache`),
+  `PersistentCookieJar`, `UserAgentProvider`, `CloudflareDetector`.
+- `core/plugin` — Import-only manifest parser, in-memory script cache in
+  `PluginRepositoryManager` (evicted on install/update/uninstall), sandboxed
+  LNReader runtime (`LnReaderJsRuntime` with LRU warm session cache via
+  `withCachedSession` / `invalidateSession`, `JsRuntimeHost` / `QuickJsHost`,
   `JsoupDomBridge`, `JsRuntimeFetchBridge`, `LnReaderJsBootstrap` loading
   `res/raw/lnreader_bootstrap.js`).
 - `ui/*` — Jetpack Compose Material 3 screens (`browse`, `source`, `novel`,

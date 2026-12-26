@@ -3,6 +3,7 @@ package com.noveldl.app.core.plugin.runtime
 import android.content.Context
 import com.noveldl.app.core.network.UserAgentProvider
 import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PaginatedNovels
 import com.noveldl.app.core.plugin.model.PluginFilterCodec
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginMetadata
@@ -15,6 +16,7 @@ import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -51,6 +53,22 @@ private data class JsEnvelope(
     val url: String? = null,
 )
 
+@Serializable
+private data class RawCatalogPage(
+    val items: List<NovelItem> = emptyList(),
+    val hasMorePages: Boolean? = null,
+    val totalPages: Int? = null,
+)
+
+private class CachedSessionEntry(
+    val scriptCode: String,
+    val signature: String?,
+    val allowUnsigned: Boolean,
+    val session: PluginSession,
+    var activeUsers: Int = 0,
+    var evicted: Boolean = false,
+)
+
 /**
  * Sandboxed LNReader JavaScript plugin execution runtime backed by [JsRuntimeHost]
  * with Jsoup-backed `cheerio`/`htmlparser2` DOM shims and OkHttp-backed `@libs/fetch`.
@@ -65,7 +83,11 @@ class LnReaderJsRuntime(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val context: Context? = null,
     private val hostFactory: JsRuntimeHostFactory = QuickJsHostFactory,
+    private val maxCachedSessions: Int = DEFAULT_MAX_CACHED_SESSIONS,
 ) {
+    private val sessionCacheMutex = Mutex()
+    private val sessionCache = LinkedHashMap<String, CachedSessionEntry>(16, 0.75f, true)
+
     @Inject
     constructor(
         @ApplicationContext context: Context,
@@ -84,6 +106,7 @@ class LnReaderJsRuntime(
         dispatcher = Dispatchers.IO,
         context = context,
         hostFactory = hostFactory,
+        maxCachedSessions = DEFAULT_MAX_CACHED_SESSIONS,
     )
 
     /**
@@ -172,6 +195,184 @@ class LnReaderJsRuntime(
         }
     }
 
+    /**
+     * Executes [block] against a warm, LRU-cached [PluginSession] for [pluginId], creating
+     * one on cache miss or script/signature change. Concurrent callers on the same plugin
+     * share the warm VM safely via [PluginSession]'s internal mutex; evicted or invalidated
+     * sessions are closed once all in-flight callers finish.
+     */
+    suspend fun <T> withCachedSession(
+        pluginId: String,
+        scriptCode: String,
+        signature: String? = null,
+        allowUnsigned: Boolean = false,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        block: suspend (PluginSession) -> T,
+    ): T {
+        if (!allowUnsigned && signature.isNullOrBlank()) {
+            throw PluginRuntimeException(PluginSignatureVerifier.REJECTION_MESSAGE)
+        }
+        if (maxCachedSessions <= 0) {
+            return openSession(
+                pluginId = pluginId,
+                scriptCode = scriptCode,
+                signature = signature,
+                allowUnsigned = allowUnsigned,
+                timeoutMs = timeoutMs,
+            ).use { block(it) }
+        }
+
+        val entry = acquireCachedSession(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            signature = signature,
+            allowUnsigned = allowUnsigned,
+            timeoutMs = timeoutMs,
+        )
+        return try {
+            block(entry.session)
+        } finally {
+            releaseCachedSession(pluginId, entry)
+        }
+    }
+
+    /**
+     * Evicts and closes any cached warm session for [pluginId]. If a call is currently
+     * executing on the session, it will be closed as soon as that call completes.
+     */
+    suspend fun invalidateSession(pluginId: String) {
+        val toClose = sessionCacheMutex.withLock {
+            val removed = sessionCache.remove(pluginId) ?: return@withLock null
+            removed.evicted = true
+            if (removed.activeUsers == 0) removed.session else null
+        }
+        toClose?.let { runCatching { it.close() } }
+    }
+
+    /**
+     * Evicts and closes all cached warm sessions.
+     */
+    suspend fun closeCachedSessions() {
+        val toClose = sessionCacheMutex.withLock {
+            val entries = sessionCache.values.toList()
+            sessionCache.clear()
+            entries.mapNotNull { entry ->
+                entry.evicted = true
+                if (entry.activeUsers == 0) entry.session else null
+            }
+        }
+        for (session in toClose) {
+            runCatching { session.close() }
+        }
+    }
+
+    internal suspend fun cachedSessionCount(): Int = sessionCacheMutex.withLock { sessionCache.size }
+
+    private suspend fun acquireCachedSession(
+        pluginId: String,
+        scriptCode: String,
+        signature: String?,
+        allowUnsigned: Boolean,
+        timeoutMs: Long,
+    ): CachedSessionEntry {
+        val toCloseOnReplace = mutableListOf<PluginSession>()
+        val existingHit = sessionCacheMutex.withLock {
+            val current = sessionCache[pluginId]
+            if (current != null &&
+                !current.session.isClosed &&
+                current.scriptCode == scriptCode &&
+                current.signature == signature &&
+                (!current.allowUnsigned || allowUnsigned)
+            ) {
+                current.activeUsers++
+                return@withLock current
+            }
+            if (current != null) {
+                sessionCache.remove(pluginId)
+                current.evicted = true
+                if (current.activeUsers == 0) {
+                    toCloseOnReplace += current.session
+                }
+            }
+            null
+        }
+        for (session in toCloseOnReplace) {
+            runCatching { session.close() }
+        }
+        if (existingHit != null) return existingHit
+
+        val createdSession = openSession(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            signature = signature,
+            allowUnsigned = allowUnsigned,
+            timeoutMs = timeoutMs,
+        )
+        val toCloseAfterInsert = mutableListOf<PluginSession>()
+        val leased = sessionCacheMutex.withLock {
+            val raced = sessionCache[pluginId]
+            if (raced != null &&
+                !raced.session.isClosed &&
+                raced.scriptCode == scriptCode &&
+                raced.signature == signature &&
+                (!raced.allowUnsigned || allowUnsigned)
+            ) {
+                raced.activeUsers++
+                toCloseAfterInsert += createdSession
+                return@withLock raced
+            }
+            if (raced != null) {
+                raced.evicted = true
+                if (raced.activeUsers == 0) {
+                    toCloseAfterInsert += raced.session
+                }
+            }
+            val newEntry = CachedSessionEntry(
+                scriptCode = scriptCode,
+                signature = signature,
+                allowUnsigned = allowUnsigned,
+                session = createdSession,
+                activeUsers = 1,
+            )
+            sessionCache[pluginId] = newEntry
+
+            while (sessionCache.size > maxCachedSessions) {
+                val eldestKey = sessionCache.keys.firstOrNull { it != pluginId } ?: break
+                val eldest = sessionCache.remove(eldestKey) ?: break
+                eldest.evicted = true
+                if (eldest.activeUsers == 0) {
+                    toCloseAfterInsert += eldest.session
+                }
+            }
+            newEntry
+        }
+        for (session in toCloseAfterInsert) {
+            runCatching { session.close() }
+        }
+        return leased
+    }
+
+    private suspend fun releaseCachedSession(
+        pluginId: String,
+        entry: CachedSessionEntry,
+    ) {
+        val toClose = withContext(NonCancellable) {
+            sessionCacheMutex.withLock {
+                entry.activeUsers = (entry.activeUsers - 1).coerceAtLeast(0)
+                if (entry.session.isClosed && sessionCache[pluginId] === entry) {
+                    sessionCache.remove(pluginId)
+                    entry.evicted = true
+                }
+                if ((entry.evicted || entry.session.isClosed) && entry.activeUsers == 0) {
+                    entry.session
+                } else {
+                    null
+                }
+            }
+        }
+        toClose?.let { runCatching { it.close() } }
+    }
+
     suspend fun inspectPlugin(
         pluginId: String,
         scriptCode: String,
@@ -191,12 +392,12 @@ class LnReaderJsRuntime(
         pluginId: String,
         scriptCode: String,
         signature: String? = null,
-    ): List<PluginFilterDefinition> = openSession(
-        pluginId,
-        scriptCode,
+    ): List<PluginFilterDefinition> = withCachedSession(
+        pluginId = pluginId,
+        scriptCode = scriptCode,
         signature = signature,
         timeoutMs = INSPECT_TIMEOUT_MS,
-    ).use {
+    ) {
         it.getFilters()
     }
 
@@ -206,7 +407,7 @@ class LnReaderJsRuntime(
         pageNo: Int = 1,
         options: PopularNovelsOptions = PopularNovelsOptions(),
         signature: String? = null,
-    ): List<NovelItem> = openSession(pluginId, scriptCode, signature = signature).use { session ->
+    ): List<NovelItem> = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
         session.popularNovels(pageNo, options)
     }
 
@@ -216,7 +417,7 @@ class LnReaderJsRuntime(
         searchTerm: String,
         pageNo: Int = 1,
         signature: String? = null,
-    ): List<NovelItem> = openSession(pluginId, scriptCode, signature = signature).use { session ->
+    ): List<NovelItem> = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
         session.searchNovels(searchTerm, pageNo)
     }
 
@@ -225,7 +426,7 @@ class LnReaderJsRuntime(
         scriptCode: String,
         novelPath: String,
         signature: String? = null,
-    ): SourceNovel = openSession(pluginId, scriptCode, signature = signature).use { session ->
+    ): SourceNovel = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
         session.parseNovel(novelPath)
     }
 
@@ -235,7 +436,7 @@ class LnReaderJsRuntime(
         novelPath: String,
         page: String,
         signature: String? = null,
-    ): SourcePage = openSession(pluginId, scriptCode, signature = signature).use { session ->
+    ): SourcePage = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
         session.parsePage(novelPath, page)
     }
 
@@ -244,7 +445,7 @@ class LnReaderJsRuntime(
         scriptCode: String,
         chapterPath: String,
         signature: String? = null,
-    ): String = openSession(pluginId, scriptCode, signature = signature).use { session ->
+    ): String = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
         session.parseChapter(chapterPath)
     }
 
@@ -254,12 +455,12 @@ class LnReaderJsRuntime(
         path: String,
         isNovel: Boolean = true,
         signature: String? = null,
-    ): String = openSession(
-        pluginId,
-        scriptCode,
+    ): String = withCachedSession(
+        pluginId = pluginId,
+        scriptCode = scriptCode,
         signature = signature,
         timeoutMs = INSPECT_TIMEOUT_MS,
-    ).use { session ->
+    ) { session ->
         session.resolveUrl(path, isNovel)
     }
 
@@ -289,6 +490,7 @@ class LnReaderJsRuntime(
         const val MAX_STACK_SIZE_BYTES = 1024L * 1024L // 1 MB
         const val DEFAULT_TIMEOUT_MS = 45_000L
         const val INSPECT_TIMEOUT_MS = 10_000L
+        const val DEFAULT_MAX_CACHED_SESSIONS = 4
     }
 }
 
@@ -302,6 +504,9 @@ class PluginSession internal constructor(
 ) : AutoCloseable {
     private val mutex = Mutex()
 
+    internal val isClosed: Boolean
+        get() = jsHost.isClosed
+
     suspend fun popularNovels(
         pageNo: Int = 1,
         options: PopularNovelsOptions = PopularNovelsOptions(),
@@ -312,6 +517,16 @@ class PluginSession internal constructor(
         isEmptyResult = { it.isEmpty() },
     )
 
+    suspend fun popularNovelsPage(
+        pageNo: Int = 1,
+        options: PopularNovelsOptions = PopularNovelsOptions(),
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): PaginatedNovels = invokeEnvelope<RawCatalogPage>(
+        expression = "await __invokePopularPage($pageNo, ${options.showLatestNovels}, ${encodeNullable(options.filtersJson)})",
+        timeoutMs = timeoutMs,
+        isEmptyResult = { it.items.isEmpty() },
+    ).toPaginatedNovels(pageNo)
+
     suspend fun searchNovels(
         searchTerm: String,
         pageNo: Int = 1,
@@ -321,6 +536,32 @@ class PluginSession internal constructor(
         timeoutMs = timeoutMs,
         isEmptyResult = { it.isEmpty() },
     )
+
+    suspend fun searchNovelsPage(
+        searchTerm: String,
+        pageNo: Int = 1,
+        timeoutMs: Long = LnReaderJsRuntime.DEFAULT_TIMEOUT_MS,
+    ): PaginatedNovels = invokeEnvelope<RawCatalogPage>(
+        expression = "await __invokeSearchPage(${json.encodeToString(searchTerm)}, $pageNo)",
+        timeoutMs = timeoutMs,
+        isEmptyResult = { it.items.isEmpty() },
+    ).toPaginatedNovels(pageNo)
+
+    private fun RawCatalogPage.toPaginatedNovels(pageNo: Int): PaginatedNovels {
+        val explicitSignal = hasMorePages != null || totalPages != null
+        val hasMore = when {
+            hasMorePages != null -> hasMorePages
+            totalPages != null -> pageNo < totalPages
+            else -> items.isNotEmpty()
+        }
+        return PaginatedNovels(
+            items = items,
+            hasMorePages = hasMore,
+            pageNo = pageNo,
+            totalPages = totalPages,
+            hasExplicitPaginationSignal = explicitSignal,
+        )
+    }
 
     suspend fun parseNovel(
         novelPath: String,

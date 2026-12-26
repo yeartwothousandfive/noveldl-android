@@ -16,6 +16,7 @@ internal class DownloadProgressReporter(
     private val notificationHelper: DownloadNotificationHelper,
     private val setForegroundAction: suspend (ForegroundInfo) -> Unit,
     private val emitIntervalMs: Long = DEFAULT_EMIT_INTERVAL_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val progressMutex = Mutex()
     private val lastProgressEmitMs = AtomicLong(0L)
@@ -48,10 +49,10 @@ internal class DownloadProgressReporter(
         partCount: Int,
         force: Boolean = false,
     ) {
-        val now = System.currentTimeMillis()
+        val now = clockMs()
         if (!force && now - lastProgressEmitMs.get() < emitIntervalMs) return
         progressMutex.withLock {
-            val refreshedNow = System.currentTimeMillis()
+            val refreshedNow = clockMs()
             if (!force && refreshedNow - lastProgressEmitMs.get() < emitIntervalMs) {
                 return
             }
@@ -85,7 +86,7 @@ internal class DownloadProgressReporter(
             completedChapters = completed,
             failedChapters = failed,
             currentChapterTitle = currentChapterTitle,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = clockMs(),
         )
     }
 

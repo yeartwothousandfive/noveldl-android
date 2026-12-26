@@ -178,7 +178,7 @@ class BrowseViewModel @Inject constructor(
             }
             val result = browseService.searchNovels(pluginId, query, pageNo = 1)
             val outcome = result.fold(
-                onSuccess = { novels -> GlobalSearchPluginOutcome.Success(novels) },
+                onSuccess = { page -> GlobalSearchPluginOutcome.Success(page.items) },
                 onFailure = { err ->
                     val appError = AppError.fromThrowable(
                         error = err,

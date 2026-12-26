@@ -2,18 +2,22 @@ package com.noveldl.app.core.download
 
 import androidx.room.withTransaction
 import com.noveldl.app.core.browse.NovelUrlMatcher
+import com.noveldl.app.core.database.dao.DownloadChapterDao
+import com.noveldl.app.core.database.dao.DownloadJobDao
 import com.noveldl.app.core.database.entity.DownloadChapterEntity
 import com.noveldl.app.core.database.entity.DownloadJobEntity
 import com.noveldl.app.core.database.entity.DownloadJobStatus
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.runtime.PluginSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -92,10 +96,160 @@ internal class PartWorkQueue(
         }
 }
 
+internal sealed interface ChapterStatusUpdate {
+    data class Downloaded(
+        val chapterId: Long,
+        val cachedHtmlPath: String,
+        val downloadedAt: Long,
+    ) : ChapterStatusUpdate
+
+    data class Failed(
+        val chapterId: Long,
+        val attemptCount: Int,
+        val errorMessage: String?,
+    ) : ChapterStatusUpdate
+}
+
+/**
+ * Buffers per-chapter Room status marks (`DOWNLOADED` / `FAILED`) across parallel download
+ * lanes and commits them in batched Room transactions once either [batchSize] entries accumulate
+ * or [flushIntervalMs] elapses. Chapter HTML is always written atomically to disk before its
+ * `Downloaded` status is buffered, and transaction failures restore the uncommitted batch so
+ * chapter statuses are never silently dropped.
+ */
+internal class ChapterStatusBatchWriter(
+    private val chapterDao: DownloadChapterDao,
+    private val runInTransaction: suspend (suspend () -> Unit) -> Unit,
+    private val batchSize: Int = DEFAULT_BATCH_SIZE,
+    private val flushIntervalMs: Long = DEFAULT_FLUSH_INTERVAL_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val bufferMutex = Mutex()
+    private val flushMutex = Mutex()
+    private val pending = ArrayList<ChapterStatusUpdate>(batchSize)
+    private var lastFlushMs: Long = clockMs()
+
+    suspend fun recordAndMaybeFlush(update: ChapterStatusUpdate) {
+        val snapshot = bufferMutex.withLock {
+            pending.add(update)
+            val now = clockMs()
+            if (pending.size >= batchSize || now - lastFlushMs >= flushIntervalMs) {
+                val drained = pending.toList()
+                pending.clear()
+                lastFlushMs = now
+                drained
+            } else {
+                emptyList()
+            }
+        }
+        if (snapshot.isNotEmpty()) {
+            flushSnapshot(snapshot)
+        }
+    }
+
+    suspend fun flushAll() {
+        flushMutex.withLock {
+            val snapshot = bufferMutex.withLock {
+                if (pending.isEmpty()) {
+                    emptyList()
+                } else {
+                    val drained = pending.toList()
+                    pending.clear()
+                    lastFlushMs = clockMs()
+                    drained
+                }
+            }
+            if (snapshot.isNotEmpty()) {
+                commitSnapshot(snapshot)
+            }
+        }
+    }
+
+    internal suspend fun pendingCount(): Int = bufferMutex.withLock { pending.size }
+
+    private suspend fun flushSnapshot(snapshot: List<ChapterStatusUpdate>) {
+        flushMutex.withLock {
+            commitSnapshot(snapshot)
+        }
+    }
+
+    private suspend fun commitSnapshot(snapshot: List<ChapterStatusUpdate>) {
+        try {
+            runInTransaction {
+                for (update in snapshot) {
+                    when (update) {
+                        is ChapterStatusUpdate.Downloaded -> chapterDao.markDownloaded(
+                            id = update.chapterId,
+                            cachedHtmlPath = update.cachedHtmlPath,
+                            downloadedAt = update.downloadedAt,
+                        )
+
+                        is ChapterStatusUpdate.Failed -> chapterDao.markFailed(
+                            id = update.chapterId,
+                            attemptCount = update.attemptCount,
+                            errorMessage = update.errorMessage,
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            withContext(NonCancellable) {
+                bufferMutex.withLock {
+                    pending.addAll(0, snapshot)
+                }
+            }
+            throw t
+        }
+    }
+
+    companion object {
+        const val DEFAULT_BATCH_SIZE = 8
+        const val DEFAULT_FLUSH_INTERVAL_MS = 1_000L
+    }
+}
+
+/**
+ * Caches the current job's [DownloadJobStatus] across all parallel lanes so Room is polled
+ * at most once per [pollIntervalMs] instead of on every chapter claim.
+ */
+internal class JobStatusPoller(
+    private val jobId: Long,
+    private val jobDao: DownloadJobDao,
+    private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val mutex = Mutex()
+    private var hasChecked: Boolean = false
+    private var lastCheckedAtMs: Long = 0L
+    private var cachedStatus: DownloadJobStatus? = null
+
+    suspend fun isPausedOrCancelled(force: Boolean = false): Boolean {
+        val status = mutex.withLock {
+            val now = clockMs()
+            if (!force && hasChecked && now - lastCheckedAtMs < pollIntervalMs) {
+                cachedStatus
+            } else {
+                val refreshed = jobDao.getById(jobId)?.parsedStatus
+                cachedStatus = refreshed
+                lastCheckedAtMs = clockMs()
+                hasChecked = true
+                refreshed
+            }
+        }
+        return status == null ||
+            status == DownloadJobStatus.PAUSED ||
+            status == DownloadJobStatus.CANCELLED
+    }
+
+    companion object {
+        const val DEFAULT_POLL_INTERVAL_MS = 1_000L
+    }
+}
+
 /**
  * Coordinates multi-part chapter crawling lanes for a single [DownloadJobEntity]:
  * lane claiming, work-stealing, per-lane QuickJS [PluginSession], adaptive 429 cooldown,
- * Cloudflare / failure-limit halts, and atomic cache write + DB mark.
+ * Cloudflare / failure-limit halts, and batched Room status persistence.
  */
 internal class ChapterDownloadLane(
     private val params: DownloadWorkerParams,
@@ -119,6 +273,14 @@ internal class ChapterDownloadLane(
         params.progressTracker.startJob(job.id, plannedParts)
 
         val workQueue = PartWorkQueue(plannedParts)
+        val statusBatchWriter = ChapterStatusBatchWriter(
+            chapterDao = params.chapterDao,
+            runInTransaction = { block -> params.database.withTransaction { block() } },
+        )
+        val jobStatusPoller = JobStatusPoller(
+            jobId = job.id,
+            jobDao = params.jobDao,
+        )
         val completedCounter = AtomicInteger(initialCompleted)
         val failedCounter = AtomicInteger(0)
         val consecutiveFailures = AtomicInteger(0)
@@ -136,6 +298,8 @@ internal class ChapterDownloadLane(
                             pluginScript = pluginScript,
                             pluginSignature = pluginSignature,
                             workQueue = workQueue,
+                            statusBatchWriter = statusBatchWriter,
+                            jobStatusPoller = jobStatusPoller,
                             completedCounter = completedCounter,
                             failedCounter = failedCounter,
                             consecutiveFailures = consecutiveFailures,
@@ -148,7 +312,11 @@ internal class ChapterDownloadLane(
                 }
                 workers.awaitAll()
             }
+            statusBatchWriter.flushAll()
         } finally {
+            withContext(NonCancellable) {
+                runCatching { statusBatchWriter.flushAll() }
+            }
             params.progressTracker.clearJob(job.id)
         }
 
@@ -183,6 +351,8 @@ internal class ChapterDownloadLane(
         pluginScript: String,
         pluginSignature: String?,
         workQueue: PartWorkQueue,
+        statusBatchWriter: ChapterStatusBatchWriter,
+        jobStatusPoller: JobStatusPoller,
         completedCounter: AtomicInteger,
         failedCounter: AtomicInteger,
         consecutiveFailures: AtomicInteger,
@@ -203,11 +373,7 @@ internal class ChapterDownloadLane(
                     break
                 }
 
-                val dbJob = params.jobDao.getById(job.id)
-                if (dbJob == null ||
-                    dbJob.parsedStatus == DownloadJobStatus.PAUSED ||
-                    dbJob.parsedStatus == DownloadJobStatus.CANCELLED
-                ) {
+                if (jobStatusPoller.isPausedOrCancelled()) {
                     haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
                     break
                 }
@@ -289,11 +455,7 @@ internal class ChapterDownloadLane(
 
                     if (attempt < MAX_CHAPTER_ATTEMPTS && haltSignal.get() == null) {
                         delay(RETRY_BASE_DELAY_MS * attempt)
-                        val refreshed = params.jobDao.getById(job.id)
-                        if (refreshed == null ||
-                            refreshed.parsedStatus == DownloadJobStatus.PAUSED ||
-                            refreshed.parsedStatus == DownloadJobStatus.CANCELLED
-                        ) {
+                        if (jobStatusPoller.isPausedOrCancelled(force = true)) {
                             haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
                             break
                         }
@@ -303,21 +465,21 @@ internal class ChapterDownloadLane(
                 if (haltSignal.get() != null) break
 
                 if (fetchedHtml != null) {
-                    // Disk write + DB status mark in a single Room transaction so the
-                    // chapter is never left cached-on-disk-but-unmarked (silent re-fetch
-                    // on resume) or marked-without-file.
-                    params.database.withTransaction {
-                        val cachedPath = params.chapterCacheStorage.writeChapter(
-                            jobId = job.id,
-                            orderIndex = chapter.orderIndex,
-                            html = fetchedHtml,
-                        )
-                        params.chapterDao.markDownloaded(
-                            id = chapter.id,
+                    // Atomically persist HTML to disk before buffering its DB status mark;
+                    // batch flushing commits multiple marks in one Room transaction so a
+                    // chapter is never marked DOWNLOADED without a cached file on disk.
+                    val cachedPath = params.chapterCacheStorage.writeChapter(
+                        jobId = job.id,
+                        orderIndex = chapter.orderIndex,
+                        html = fetchedHtml,
+                    )
+                    statusBatchWriter.recordAndMaybeFlush(
+                        ChapterStatusUpdate.Downloaded(
+                            chapterId = chapter.id,
                             cachedHtmlPath = cachedPath,
                             downloadedAt = System.currentTimeMillis(),
-                        )
-                    }
+                        ),
+                    )
                     completedCounter.incrementAndGet()
                     consecutiveFailures.set(0)
                     params.progressTracker.recordChapterFinished(
@@ -339,10 +501,12 @@ internal class ChapterDownloadLane(
                         "Job #${job.id} part ${partIndex + 1} chapter '${chapter.chapterName}' " +
                             "failed after $attemptsUsed attempt(s): $reason",
                     )
-                    params.chapterDao.markFailed(
-                        id = chapter.id,
-                        attemptCount = chapter.attemptCount + attemptsUsed,
-                        errorMessage = reason,
+                    statusBatchWriter.recordAndMaybeFlush(
+                        ChapterStatusUpdate.Failed(
+                            chapterId = chapter.id,
+                            attemptCount = chapter.attemptCount + attemptsUsed,
+                            errorMessage = reason,
+                        ),
                     )
                     failedCounter.incrementAndGet()
                     params.progressTracker.recordChapterFinished(

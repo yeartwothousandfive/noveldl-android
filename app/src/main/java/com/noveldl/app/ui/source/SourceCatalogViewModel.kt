@@ -304,17 +304,24 @@ class SourceCatalogViewModel @Inject constructor(
                 )
             }
 
-            result.onSuccess { fetched ->
+            result.onSuccess { pageResult ->
                 _uiState.update { current ->
                     val existing = if (reset) emptyList() else current.novels
                     val existingKeys = existing.mapTo(HashSet()) { it.path.ifBlank { it.name } }
-                    val uniqueNew = fetched.filter { item ->
+                    val uniqueNew = pageResult.items.filter { item ->
                         existingKeys.add(item.path.ifBlank { item.name })
+                    }
+                    // Prefer explicit plugin pagination signal when present; otherwise fall
+                    // back to treating an empty or fully-duplicate page as end-of-catalog.
+                    val nextHasMorePages = if (pageResult.hasExplicitPaginationSignal) {
+                        pageResult.hasMorePages
+                    } else {
+                        pageResult.hasMorePages && uniqueNew.isNotEmpty()
                     }
                     current.copy(
                         novels = existing + uniqueNew,
                         currentPage = page,
-                        hasMorePages = uniqueNew.isNotEmpty(),
+                        hasMorePages = nextHasMorePages,
                         isLoading = false,
                         isLoadingMore = false,
                         errorMessage = null,
