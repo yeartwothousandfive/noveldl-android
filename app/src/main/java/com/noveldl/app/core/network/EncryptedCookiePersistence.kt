@@ -19,6 +19,7 @@ class EncryptedCookiePersistence(
     private val prefs: SharedPreferences,
     private val json: Json,
     private val crypto: CookieCrypto,
+    private val onSaveError: ((Throwable) -> Unit)? = null,
 ) : CookiePersistence {
     override fun load(): List<StoredCookie> {
         val raw = prefs.getString(KEY_COOKIES, null) ?: return emptyList()
@@ -29,8 +30,12 @@ class EncryptedCookiePersistence(
     }
 
     override fun save(cookies: List<StoredCookie>) {
-        val encoded = json.encodeToString(cookies)
-        prefs.edit().putString(KEY_COOKIES, crypto.encryptToBase64(encoded)).apply()
+        runCatching {
+            val encoded = json.encodeToString(cookies)
+            prefs.edit().putString(KEY_COOKIES, crypto.encryptToBase64(encoded)).apply()
+        }.onFailure { err ->
+            onSaveError?.invoke(err)
+        }
     }
 
     companion object {

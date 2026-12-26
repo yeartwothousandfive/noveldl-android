@@ -9,7 +9,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.security.InvalidAlgorithmParameterException
 import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
 import kotlinx.serialization.json.Json
 
 /**
@@ -144,5 +148,67 @@ class EncryptedCookiePersistenceTest {
     @Test
     fun emptyPrefsYieldsEmptyList() {
         assertTrue(persistence.load().isEmpty())
+    }
+
+    @Test
+    fun saveEncryptionFailureDoesNotThrowAndReportsError() {
+        var reported: Throwable? = null
+        val throwingCrypto = object : CookieCrypto {
+            override fun encryptToBase64(plaintext: String): String =
+                throw InvalidAlgorithmParameterException("Caller-provided IV not permitted")
+
+            override fun decryptFromBase64(ciphertext: String): String = ciphertext
+        }
+        val resilient = EncryptedCookiePersistence(
+            prefs = prefs,
+            json = json,
+            crypto = throwingCrypto,
+            onSaveError = { reported = it },
+        )
+
+        resilient.save(listOf(StoredCookie.from(clearanceCookie())))
+
+        assertTrue("Encryption error should be reported via callback", reported is InvalidAlgorithmParameterException)
+        assertFalse("Failed save must not write plaintext or corrupt prefs", prefs.contains(EncryptedCookiePersistence.KEY_COOKIES))
+    }
+
+    @Test
+    fun cipherGeneratedAesGcmIvFormatRoundTripsWithRandomizedCiphertext() {
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val jcaGcmCrypto = object : CookieCrypto {
+            override fun encryptToBase64(plaintext: String): String {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                val iv = cipher.iv
+                assertEquals(12, iv.size)
+                val body = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+                return Base64.getEncoder().encodeToString(iv + body)
+            }
+
+            override fun decryptFromBase64(ciphertext: String): String {
+                val data = Base64.getDecoder().decode(ciphertext)
+                val iv = data.copyOfRange(0, 12)
+                val body = data.copyOfRange(12, data.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                return String(cipher.doFinal(body), Charsets.UTF_8)
+            }
+        }
+
+        val gcmPersistence = EncryptedCookiePersistence(prefs, json, jcaGcmCrypto)
+        val cookie = StoredCookie.from(clearanceCookie())
+
+        gcmPersistence.save(listOf(cookie))
+        val firstStored = prefs.values[EncryptedCookiePersistence.KEY_COOKIES]!!
+        assertFalse(firstStored.contains("session_token_abc"))
+
+        val loaded = gcmPersistence.load()
+        assertEquals(1, loaded.size)
+        assertEquals("cf_clearance", loaded.first().name)
+        assertEquals("session_token_abc", loaded.first().value)
+
+        gcmPersistence.save(listOf(cookie))
+        val secondStored = prefs.values[EncryptedCookiePersistence.KEY_COOKIES]!!
+        assertFalse("Fresh cipher-generated IV must produce distinct ciphertext", firstStored == secondStored)
     }
 }

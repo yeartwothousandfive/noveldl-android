@@ -41,6 +41,7 @@ object NetworkModule {
         @ApplicationContext context: Context,
         json: Json,
         crypto: CookieCrypto,
+        appLogger: AppLogger,
     ): CookiePersistence = EncryptedCookiePersistence(
         prefs = context.getSharedPreferences(
             EncryptedCookiePersistence.PREFS_NAME,
@@ -48,6 +49,9 @@ object NetworkModule {
         ),
         json = json,
         crypto = crypto,
+        onSaveError = { err ->
+            appLogger.w("Cookies", "Failed to persist encrypted cookies: ${err.message}", err)
+        },
     )
 
     @Provides

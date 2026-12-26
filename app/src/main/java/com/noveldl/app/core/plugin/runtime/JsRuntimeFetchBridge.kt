@@ -3,6 +3,7 @@ package com.noveldl.app.core.plugin.runtime
 import com.noveldl.app.core.network.ChallengeSignal
 import com.noveldl.app.core.network.CloudflareDetector
 import com.noveldl.app.core.network.UserAgentProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -345,6 +346,8 @@ internal class JsRuntimeFetchBridge(
                     ),
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: BlockedHostException) {
             bridgeJson.encodeToString(
                 NativeFetchResponse(
@@ -356,6 +359,16 @@ internal class JsRuntimeFetchBridge(
                 ),
             )
         } catch (e: IOException) {
+            bridgeJson.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Network Error",
+                    url = httpUrl.toString(),
+                    error = e.message ?: "Network request failed",
+                ),
+            )
+        } catch (e: Exception) {
             bridgeJson.encodeToString(
                 NativeFetchResponse(
                     ok = false,

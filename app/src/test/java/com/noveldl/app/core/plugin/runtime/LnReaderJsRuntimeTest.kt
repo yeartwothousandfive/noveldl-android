@@ -8,7 +8,12 @@ import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -52,6 +57,9 @@ class LnReaderJsRuntimeTest {
 
     @After
     fun tearDown() {
+        runBlocking {
+            runtime.closeCachedSessions()
+        }
         server.shutdown()
     }
 
@@ -790,6 +798,139 @@ class LnReaderJsRuntimeTest {
         runtime.openSession("unsigned-plugin", pluginScript).use { session ->
             assertEquals("unsigned-plugin", session.metadata.id)
             assertEquals("Unsigned Plugin", session.metadata.name)
+        }
+    }
+
+    @Test
+    fun cachedSessionsSurviveLruEvictionWithRealQuickJsHost() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"items":[{"name":"Result $path","path":"$path","cover":""}]}""")
+            }
+        }
+
+        fun makePlugin(id: String): String = """
+            const { fetchApi } = require('@libs/fetch');
+            exports.default = {
+              id: '$id',
+              name: 'Plugin $id',
+              version: '1.0.0',
+              site: '$baseUrl',
+              icon: '',
+              async searchNovels(term, pageNo) {
+                const res = await fetchApi(this.site + '/$id?q=' + encodeURIComponent(term) + '&p=' + pageNo);
+                const data = await res.json();
+                return data.items || [];
+              }
+            };
+        """.trimIndent()
+
+        val lruRuntime = LnReaderJsRuntime(
+            okHttpClient = OkHttpClient.Builder().build(),
+            userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
+            keyValueStore = InMemoryPluginKeyValueStore(),
+            json = json,
+            dispatcher = Dispatchers.IO,
+            hostFactory = QuickJsHostFactory,
+            maxCachedSessions = 2,
+            allowPrivateNetworkHosts = true,
+        )
+
+        try {
+            val r1 = lruRuntime.searchNovels("p1", makePlugin("p1"), "alpha", 1)
+            assertEquals(1, r1.size)
+
+            val r2 = lruRuntime.searchNovels("p2", makePlugin("p2"), "alpha", 1)
+            assertEquals(1, r2.size)
+
+            // Adding p3 evicts and closes p1; surviving p2 and new p3 must keep working.
+            val r3 = lruRuntime.searchNovels("p3", makePlugin("p3"), "alpha", 1)
+            assertEquals(1, r3.size)
+
+            val r2Again = lruRuntime.searchNovels("p2", makePlugin("p2"), "beta", 1)
+            assertEquals(1, r2Again.size)
+            assertTrue(r2Again.first().name.contains("/p2?q=beta"))
+
+            val r3Again = lruRuntime.searchNovels("p3", makePlugin("p3"), "gamma", 1)
+            assertEquals(1, r3Again.size)
+            assertTrue(r3Again.first().name.contains("/p3?q=gamma"))
+
+            lruRuntime.closeCachedSessions()
+
+            val r1AfterClear = lruRuntime.searchNovels("p1", makePlugin("p1"), "delta", 1)
+            assertEquals(1, r1AfterClear.size)
+            assertTrue(r1AfterClear.first().name.contains("/p1?q=delta"))
+        } finally {
+            lruRuntime.closeCachedSessions()
+        }
+    }
+
+    @Test
+    fun concurrentMultiPluginSearchesSurviveEvictionAcrossRounds() = runBlocking {
+        val baseUrl = server.url("").toString().trimEnd('/')
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"items":[{"name":"Hit $path","path":"$path","cover":""}]}""")
+            }
+        }
+
+        val pluginIds = listOf("p1", "p2", "p3", "p4", "p5", "p6")
+        val scripts = pluginIds.associateWith { id ->
+            """
+            const { fetchApi } = require('@libs/fetch');
+            exports.default = {
+              id: '$id',
+              name: 'Plugin $id',
+              version: '1.0.0',
+              site: '$baseUrl',
+              icon: '',
+              async searchNovels(term, pageNo) {
+                const res = await fetchApi(this.site + '/$id?q=' + encodeURIComponent(term) + '&p=' + pageNo);
+                const data = await res.json();
+                return data.items || [];
+              }
+            };
+            """.trimIndent()
+        }
+
+        val sharedRuntime = LnReaderJsRuntime(
+            okHttpClient = OkHttpClient.Builder().build(),
+            userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
+            keyValueStore = InMemoryPluginKeyValueStore(),
+            json = json,
+            dispatcher = Dispatchers.IO,
+            hostFactory = QuickJsHostFactory,
+            maxCachedSessions = 4,
+            allowPrivateNetworkHosts = true,
+        )
+
+        try {
+            val semaphore = Semaphore(3)
+            for (round in 1..3) {
+                val outcomes = coroutineScope {
+                    pluginIds.map { id ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                id to sharedRuntime.searchNovels(id, scripts.getValue(id), "round$round", 1)
+                            }
+                        }
+                    }.awaitAll()
+                }
+                assertEquals(6, outcomes.size)
+                for ((id, items) in outcomes) {
+                    assertEquals("Expected 1 hit for $id in round $round", 1, items.size)
+                    assertTrue(items.first().name.contains("/$id?q=round$round"))
+                }
+            }
+        } finally {
+            sharedRuntime.closeCachedSessions()
         }
     }
 }
