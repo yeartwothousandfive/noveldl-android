@@ -134,10 +134,10 @@ object LogRedactor {
         Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b")
     private val URL_SECRET_PATH_SEGMENT_REGEX =
         Regex(
-            "(?i)(https?://[^\\s\"'<>\\)\\]]+/(?:tokens?|sessions?|auth|keys?|secrets?|api[-_]?keys?)/)([^/?#\\s\"'<>\\)\\]]+)",
+            "(?i)(https?://[^\\s\"'<>)]+/(?:tokens?|sessions?|auth|keys?|secrets?|api[-_]?keys?)/)([^/?#\\s\"'<>\\)\\]]+)",
         )
     private val URL_HEX_TOKEN_SEGMENT_REGEX =
-        Regex("(https?://[^\\s\"'<>\\)\\]]+/)([0-9a-fA-F]{32,})(?=[/?#\\s\"'<>\\)\\]]|$)")
+        Regex("(https?://[^\\s\"'<>)]+/)([0-9a-fA-F]{32,})(?=[/?#\\s\"'<>\\)\\]]|$)")
     private val INLINE_JS_STACK_REGEX =
         Regex("(?i)(?:\\s*\\|\\s*)?jsStack\\s*=\\s*[^\\r\\n]+")
     private val JS_STACK_FRAME_LINE_REGEX =
