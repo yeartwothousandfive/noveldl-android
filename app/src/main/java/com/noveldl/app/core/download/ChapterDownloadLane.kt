@@ -55,7 +55,7 @@ internal sealed interface CrawlOutcome {
  * non-empty sibling segment once a lane finishes its own partition.
  */
 internal class PartWorkQueue(
-    plannedParts: List<DownloadPart<DownloadChapterEntity>>,
+    plannedParts: List<PlannedPart<DownloadChapterEntity>>,
 ) {
     private val queueMutex = Mutex()
     private val partQueues = Array(plannedParts.size) { idx ->
