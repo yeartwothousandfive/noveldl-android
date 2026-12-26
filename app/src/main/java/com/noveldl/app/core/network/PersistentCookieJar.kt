@@ -138,24 +138,52 @@ class PersistentCookieJar(
     /**
      * Imports a raw `Cookie` header string (e.g. from `android.webkit.CookieManager.getCookie(url)`)
      * for [urlString] into the jar so subsequent OkHttp requests carry those cookies.
+     *
+     * Imported cookies are bound strictly as host-only cookies to [urlString]'s exact host.
+     * Any explicit [cookieDomain] or `Domain=` attribute that does not exactly match the URL host
+     * is rejected to prevent parent-domain or cross-host cookie leakage.
      */
-    fun importCookieHeader(urlString: String, rawCookieHeader: String) {
+    fun importCookieHeader(
+        urlString: String,
+        rawCookieHeader: String,
+        cookieDomain: String? = null,
+    ) {
         val url = urlString.toHttpUrlOrNull() ?: return
         if (rawCookieHeader.isBlank()) return
-        val parsed = rawCookieHeader
-            .split(';')
+        if (cookieDomain != null) {
+            val normalizedDomain = cookieDomain.trim().trimStart('.')
+            if (!normalizedDomain.equals(url.host, ignoreCase = true)) {
+                return
+            }
+        }
+        val segments = rawCookieHeader.split(';')
+        for (segment in segments) {
+            val trimmed = segment.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) continue
+            val attrName = trimmed.substring(0, eq).trim()
+            if (attrName.equals("Domain", ignoreCase = true)) {
+                val attrDomain = trimmed.substring(eq + 1).trim().trimStart('.')
+                if (!attrDomain.equals(url.host, ignoreCase = true)) {
+                    return
+                }
+            }
+        }
+        val parsed = segments
             .mapNotNull { segment ->
                 val trimmed = segment.trim()
                 val eq = trimmed.indexOf('=')
                 if (eq <= 0) return@mapNotNull null
                 val name = trimmed.substring(0, eq).trim()
                 val value = trimmed.substring(eq + 1).trim()
-                if (name.isEmpty()) return@mapNotNull null
+                if (name.isEmpty() || name.lowercase() in RESERVED_COOKIE_ATTRIBUTES) {
+                    return@mapNotNull null
+                }
                 runCatching {
                     Cookie.Builder()
                         .name(name)
                         .value(value)
-                        .domain(url.host)
+                        .hostOnlyDomain(url.host)
                         .path("/")
                         .expiresAt(clock() + DEFAULT_WEBVIEW_COOKIE_TTL_MS)
                         .apply { if (url.isHttps) secure() }
@@ -236,5 +264,16 @@ class PersistentCookieJar(
 
     companion object {
         private const val DEFAULT_WEBVIEW_COOKIE_TTL_MS = 24L * 60L * 60L * 1000L
+        private val RESERVED_COOKIE_ATTRIBUTES = setOf(
+            "domain",
+            "path",
+            "expires",
+            "max-age",
+            "samesite",
+            "secure",
+            "httponly",
+            "priority",
+            "partitioned",
+        )
     }
 }

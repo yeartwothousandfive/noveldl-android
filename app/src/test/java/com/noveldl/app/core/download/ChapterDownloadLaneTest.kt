@@ -52,6 +52,7 @@ class ChapterDownloadLaneTest {
 
         override fun observeAll(): Flow<List<DownloadJobEntity>> = MutableStateFlow(emptyList())
         override fun observeActiveCount(): Flow<Int> = MutableStateFlow(0)
+        override suspend fun getAll(): List<DownloadJobEntity> = listOfNotNull(job)
         override suspend fun getById(id: Long): DownloadJobEntity? {
             getByIdCalls.incrementAndGet()
             return job?.takeIf { it.id == id }

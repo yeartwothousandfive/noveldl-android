@@ -34,10 +34,10 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 022 | Memoize chapter filter/sort derived state in NovelDetailViewModel | 7 | P2 | S | 012 | DONE |
 | 023 | Batch chapter-status writes in the download loop | 7 | P2 | M | 009 | DONE |
 | 024 | Base catalog "has more pages" on explicit plugin signal | 7 | P3 | M | 010 | DONE |
-| 025 | WebView: disable third-party cookies, strict host matching | 8 | P1 | M | 004 | TODO |
-| 026 | Redact URLs/PII from exported diagnostic logs | 8 | P1 | M | 005 | TODO |
-| 027 | Block localhost/private IP ranges in plugin fetch (SSRF) | 8 | P2 | M | 004 | TODO |
-| 028 | Fix job-deletion race with worker writes; prune orphaned exports | 8 | P2 | M | 009 | TODO |
+| 025 | WebView: disable third-party cookies, strict host matching | 8 | P1 | M | 004 | DONE |
+| 026 | Redact URLs/PII from exported diagnostic logs | 8 | P1 | M | 005 | DONE |
+| 027 | Block localhost/private IP ranges in plugin fetch (SSRF) | 8 | P2 | M | 004 | DONE |
+| 028 | Fix job-deletion race with worker writes; prune orphaned exports | 8 | P2 | M | 009 | DONE |
 | 029 | Instrumented/integration tests on WorkManager→Room→plugin boundary | 9 | P2 | L | 009, 012 | TODO |
 | 030 | Add correlation IDs to logs across request boundaries | 9 | P2 | S–M | 005 | TODO |
 | 031 | Publish plugin runtime JS API reference doc (docs/plugin-api.md) | 10 | P2 | M | — | TODO |

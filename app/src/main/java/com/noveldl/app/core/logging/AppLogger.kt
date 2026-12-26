@@ -58,20 +58,82 @@ object LogRedactor {
     private val JSON_SECRET_REGEX =
         Regex("(?i)(\"(?:pin|token|password|authorization|secret|api_key|access_token|refresh_token|cookie)\"\\s*:\\s*\")[^\"]*(\")")
     private val QUERY_SECRET_REGEX =
-        Regex("(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|Signature|token|access_token|auth|key|session)=)[^&\\s]+")
+        Regex(
+            "(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|Signature|token|access_token|refresh_token|id_token|oauth_token|auth|key|api_key|apikey|secret|password|passwd|session|session_id|sid|jwt|sig|credential|cookie)=)[^&\\s\"'<>\\)\\]]+",
+        )
     private val COOKIE_HEADER_REGEX =
         Regex("(?i)((?:Set-)?Cookie\\s*:\\s*)[^\\r\\n]+")
     private val CF_CLEARANCE_REGEX =
         Regex("(?i)(cf_clearance=)[^;\\s\"']+")
+    private val URL_USERINFO_REGEX =
+        Regex("(https?://)[^/@\\s\"'<>]+@")
+    private val JWT_REGEX =
+        Regex("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b")
+    private val URL_SECRET_PATH_SEGMENT_REGEX =
+        Regex(
+            "(?i)(https?://[^\\s\"'<>\\)\\]]+/(?:tokens?|sessions?|auth|keys?|secrets?|api[-_]?keys?)/)([^/?#\\s\"'<>\\)\\]]+)",
+        )
+    private val URL_HEX_TOKEN_SEGMENT_REGEX =
+        Regex("(https?://[^\\s\"'<>\\)\\]]+/)([0-9a-fA-F]{32,})(?=[/?#\\s\"'<>\\)\\]]|$)")
+    private val INLINE_JS_STACK_REGEX =
+        Regex("(?i)(?:\\s*\\|\\s*)?jsStack\\s*=\\s*[^\\r\\n]+")
+    private val JS_STACK_FRAME_LINE_REGEX =
+        Regex("^\\s*at\\s+.*(?:\\.js:\\d+|<eval>|<anonymous>|noveldl-bootstrap\\.js).*$")
+    private val LOG_ENTRY_LINE_START_REGEX =
+        Regex("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\[[DIWE]] ")
+    private val JVM_EXCEPTION_LINE_REGEX =
+        Regex("^(?:Caused by: |\\tSuppressed: )?[a-z]+(?:\\.[a-zA-Z0-9_$]+)+:(?:\\s.*)?$")
 
     fun redact(input: String): String {
         if (input.isEmpty()) return input
         return input
             .replace(BEARER_REGEX) { "${it.groupValues[1]}[REDACTED]" }
             .replace(JSON_SECRET_REGEX) { "${it.groupValues[1]}[REDACTED]${it.groupValues[2]}" }
+            .replace(URL_USERINFO_REGEX) { "${it.groupValues[1]}[REDACTED]@" }
             .replace(QUERY_SECRET_REGEX) { "${it.groupValues[1]}[REDACTED]" }
+            .replace(URL_SECRET_PATH_SEGMENT_REGEX) { "${it.groupValues[1]}[REDACTED]" }
+            .replace(URL_HEX_TOKEN_SEGMENT_REGEX) { "${it.groupValues[1]}[REDACTED]" }
+            .replace(JWT_REGEX, "[REDACTED]")
             .replace(COOKIE_HEADER_REGEX) { "${it.groupValues[1]}[REDACTED]" }
             .replace(CF_CLEARANCE_REGEX) { "${it.groupValues[1]}[REDACTED]" }
+    }
+
+    /**
+     * Strips plugin JavaScript stack traces (`JS stack:` blocks, inline `jsStack=...`, and
+     * standalone `.js:line` / `<eval>` frames) while preserving JVM stack frames and messages.
+     */
+    fun stripPluginJsStacks(input: String): String {
+        if (input.isEmpty()) return input
+        val lines = input.lines()
+        val out = ArrayList<String>(lines.size)
+        var skippingJsStack = false
+        for (line in lines) {
+            if (skippingJsStack) {
+                val isNewEntry = LOG_ENTRY_LINE_START_REGEX.containsMatchIn(line)
+                val isJvmStackStart = JVM_EXCEPTION_LINE_REGEX.matches(line.trim()) ||
+                    line.startsWith("\tat ")
+                if (isNewEntry || isJvmStackStart) {
+                    skippingJsStack = false
+                } else {
+                    continue
+                }
+            }
+            if (line.trim().equals("JS stack:", ignoreCase = true)) {
+                skippingJsStack = true
+                out.add("[plugin JS stack redacted]")
+                continue
+            }
+            if (JS_STACK_FRAME_LINE_REGEX.matches(line)) {
+                continue
+            }
+            out.add(line.replace(INLINE_JS_STACK_REGEX, " [plugin JS stack redacted]"))
+        }
+        return out.joinToString("\n")
+    }
+
+    fun redactForExport(input: String): String {
+        if (input.isEmpty()) return input
+        return redact(stripPluginJsStacks(input))
     }
 
     fun sanitizeUrl(rawUrl: String): String {
@@ -342,6 +404,7 @@ open class AppLogger @Inject constructor(
         levelFilter: LogLevel? = null,
         installedPluginCount: Int? = null,
         activeJobCount: Int? = null,
+        includePluginJsStacks: Boolean = false,
     ): String {
         val current = entries.value
         val filtered = if (levelFilter == null) {
@@ -349,7 +412,7 @@ open class AppLogger @Inject constructor(
         } else {
             current.filter { it.level == levelFilter }
         }
-        return AppLogBuffer.formatEntries(
+        val rawReport = AppLogBuffer.formatEntries(
             entries = filtered,
             header = buildDiagnosticHeader(
                 installedPluginCount = installedPluginCount,
@@ -359,6 +422,11 @@ open class AppLogger @Inject constructor(
                 totalEntries = current.size,
             ),
         )
+        return if (includePluginJsStacks) {
+            LogRedactor.redact(rawReport)
+        } else {
+            LogRedactor.redactForExport(rawReport)
+        }
     }
 
     fun suggestedExportFilename(): String {
@@ -370,6 +438,7 @@ open class AppLogger @Inject constructor(
         levelFilter: LogLevel? = null,
         installedPluginCount: Int? = null,
         activeJobCount: Int? = null,
+        includePluginJsStacks: Boolean = false,
     ): File {
         val dir = logsDir()
         // Clean up previous temporary export snapshots
@@ -382,6 +451,7 @@ open class AppLogger @Inject constructor(
                 levelFilter = levelFilter,
                 installedPluginCount = installedPluginCount,
                 activeJobCount = activeJobCount,
+                includePluginJsStacks = includePluginJsStacks,
             ),
         )
         return exportFile
@@ -456,7 +526,7 @@ open class AppLogger @Inject constructor(
         synchronized(fileLock) {
             runCatching {
                 val file = activeLogFile()
-                file.appendText("${entry.formatLine()}\n")
+                file.appendText("${LogRedactor.redact(entry.formatLine())}\n")
             }
         }
     }

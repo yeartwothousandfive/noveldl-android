@@ -13,9 +13,14 @@ import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
+import com.noveldl.app.core.download.DownloadQueueManager
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.logging.LogRedactor
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import javax.inject.Inject
 
@@ -30,6 +35,11 @@ class NovelDlApplication : Application(), Configuration.Provider, SingletonImage
 
     @Inject
     lateinit var appLogger: AppLogger
+
+    @Inject
+    lateinit var downloadQueueManager: DownloadQueueManager
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -62,6 +72,9 @@ class NovelDlApplication : Application(), Configuration.Provider, SingletonImage
             "Started NovelDL v${BuildConfig.VERSION_NAME} (API ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL})",
         )
         createDownloadNotificationChannel()
+        appScope.launch {
+            runCatching { downloadQueueManager.pruneOrphanedExports() }
+        }
     }
 
     private fun createDownloadNotificationChannel() {

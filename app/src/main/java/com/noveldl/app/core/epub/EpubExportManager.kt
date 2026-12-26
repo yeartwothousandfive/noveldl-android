@@ -164,6 +164,27 @@ class EpubExportManager @Inject constructor(
         }
     }
 
+    /**
+     * Removes any `.epub` files under `filesDir/exports/` that are not referenced by any
+     * active or historical job in [referencedLocalPaths]. Returns the number of pruned files.
+     */
+    fun pruneOrphanedExports(referencedLocalPaths: Set<String>): Int {
+        val dir = exportsDir
+        if (!dir.isDirectory) return 0
+        val referencedCanonical = referencedLocalPaths
+            .mapNotNull { resolveOwnedExportFile(it)?.path }
+            .toSet()
+        var deleted = 0
+        dir.listFiles { file -> file.isFile && file.name.endsWith(".epub", ignoreCase = true) }
+            ?.forEach { file ->
+                val canonical = runCatching { file.canonicalFile.path }.getOrNull() ?: return@forEach
+                if (canonical !in referencedCanonical && file.delete()) {
+                    deleted++
+                }
+            }
+        return deleted
+    }
+
     fun isLocalExportAvailable(record: ExportedEpubRecord): Boolean {
         val local = resolveOwnedExportFile(record.localPath)
         return (local != null && local.isFile) || !record.mediaStoreUri.isNullOrBlank()

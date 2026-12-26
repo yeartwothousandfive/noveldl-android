@@ -5,6 +5,14 @@ import com.noveldl.app.core.epub.ImageFormatDetector
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Thrown when a worker lane attempts to write chapter or image cache data for a job
+ * that has already been marked deleted.
+ */
+class JobDeletedException(val jobId: Long) :
+    IOException("Download job #$jobId was deleted.")
 
 /**
  * Manages disk-backed per-job chapter HTML and image caches in app-private storage
@@ -15,11 +23,32 @@ class ChapterCacheStorage(
     baseFilesDir: File,
 ) {
     private val cacheRoot: File = File(baseFilesDir, CACHE_ROOT_DIR)
+    private val deletedJobIds = ConcurrentHashMap.newKeySet<Long>()
+    private val jobLocks = ConcurrentHashMap<Long, Any>()
+
+    fun markJobDeleted(jobId: Long) {
+        if (jobId > 0) {
+            deletedJobIds.add(jobId)
+        }
+    }
+
+    fun isJobDeleted(jobId: Long): Boolean = jobId > 0 && deletedJobIds.contains(jobId)
+
+    fun clearJobDeleted(jobId: Long) {
+        if (jobId > 0) {
+            deletedJobIds.remove(jobId)
+        }
+    }
+
+    private fun jobLock(jobId: Long): Any = jobLocks.computeIfAbsent(jobId) { Any() }
 
     fun ensureJobDir(jobId: Long) {
         require(jobId > 0) { "Invalid jobId: $jobId" }
-        val jobDir = resolveJobDir(jobId)
-        synchronized(this) {
+        synchronized(jobLock(jobId)) {
+            if (isJobDeleted(jobId)) {
+                throw JobDeletedException(jobId)
+            }
+            val jobDir = resolveJobDir(jobId)
             if (!jobDir.exists() && !jobDir.mkdirs()) {
                 throw IOException("Failed to create chapter cache directory: ${jobDir.absolutePath}")
             }
@@ -30,13 +59,19 @@ class ChapterCacheStorage(
         require(jobId > 0) { "Invalid jobId: $jobId" }
         require(orderIndex >= 0) { "Invalid orderIndex: $orderIndex" }
 
-        ensureJobDir(jobId)
-        val jobDir = resolveJobDir(jobId)
-
-        val fileName = chapterFileName(orderIndex)
-        val target = File(jobDir, fileName)
-        atomicWriteBytes(target, html.toByteArray(Charsets.UTF_8))
-        return "job_$jobId/$fileName"
+        synchronized(jobLock(jobId)) {
+            if (isJobDeleted(jobId)) {
+                throw JobDeletedException(jobId)
+            }
+            val jobDir = resolveJobDir(jobId)
+            if (!jobDir.exists() && !jobDir.mkdirs()) {
+                throw IOException("Failed to create chapter cache directory: ${jobDir.absolutePath}")
+            }
+            val fileName = chapterFileName(orderIndex)
+            val target = File(jobDir, fileName)
+            atomicWriteBytes(target, html.toByteArray(Charsets.UTF_8))
+            return "job_$jobId/$fileName"
+        }
     }
 
     fun hasChapter(relativePath: String?): Boolean {
@@ -55,15 +90,20 @@ class ChapterCacheStorage(
 
     fun writeImage(jobId: Long, imageKey: String, asset: EpubImageAsset): File {
         require(jobId > 0) { "Invalid jobId: $jobId" }
-        val imagesDir = File(resolveJobDir(jobId), IMAGES_SUBDIR)
-        if (!imagesDir.exists() && !imagesDir.mkdirs()) {
-            throw IOException("Failed to create image cache directory: ${imagesDir.absolutePath}")
+        synchronized(jobLock(jobId)) {
+            if (isJobDeleted(jobId)) {
+                throw JobDeletedException(jobId)
+            }
+            val imagesDir = File(resolveJobDir(jobId), IMAGES_SUBDIR)
+            if (!imagesDir.exists() && !imagesDir.mkdirs()) {
+                throw IOException("Failed to create image cache directory: ${imagesDir.absolutePath}")
+            }
+            val hash = sha256Hex(imageKey).take(24)
+            val safeExt = ImageFormatDetector.fromExtension(asset.extension)?.extension ?: "bin"
+            val target = File(imagesDir, "img_${hash}.$safeExt")
+            atomicWriteBytes(target, asset.bytes)
+            return target
         }
-        val hash = sha256Hex(imageKey).take(24)
-        val safeExt = ImageFormatDetector.fromExtension(asset.extension)?.extension ?: "bin"
-        val target = File(imagesDir, "img_${hash}.$safeExt")
-        atomicWriteBytes(target, asset.bytes)
-        return target
     }
 
     fun readImage(jobId: Long, imageKey: String): EpubImageAsset? {
@@ -90,9 +130,11 @@ class ChapterCacheStorage(
 
     fun deleteJobCache(jobId: Long) {
         if (jobId <= 0) return
-        val jobDir = resolveJobDir(jobId)
-        if (jobDir.exists()) {
-            jobDir.deleteRecursively()
+        synchronized(jobLock(jobId)) {
+            val jobDir = resolveJobDir(jobId)
+            if (jobDir.exists()) {
+                jobDir.deleteRecursively()
+            }
         }
     }
 

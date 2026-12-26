@@ -31,6 +31,9 @@ interface DownloadJobDao {
     @Query("SELECT COUNT(*) FROM download_jobs WHERE status IN ('QUEUED', 'RUNNING', 'PACKAGING')")
     fun observeActiveCount(): Flow<Int>
 
+    @Query("SELECT * FROM download_jobs")
+    suspend fun getAll(): List<DownloadJobEntity>
+
     @Query("SELECT * FROM download_jobs WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DownloadJobEntity?
 

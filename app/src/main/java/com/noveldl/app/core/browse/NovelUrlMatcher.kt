@@ -1,5 +1,6 @@
 package com.noveldl.app.core.browse
 
+import com.noveldl.app.BuildConfig
 import com.noveldl.app.core.plugin.model.InstalledPlugin
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -23,8 +24,14 @@ object NovelUrlMatcher {
     /**
      * Parses and normalizes user-entered URL text. Prepends `https://` when a bare domain/path
      * is provided (e.g. `example.com/novel/foo`), and rejects non-HTTP(S) schemes.
+     *
+     * `localhost` (and `*.localhost`) is permitted only when [allowLocalhost] is `true`
+     * (enabled by default in debug builds for local testing; blocked in release builds).
      */
-    fun normalizeInputUrl(rawInput: String): HttpUrl? {
+    fun normalizeInputUrl(
+        rawInput: String,
+        allowLocalhost: Boolean = BuildConfig.DEBUG,
+    ): HttpUrl? {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
 
@@ -37,7 +44,12 @@ object NovelUrlMatcher {
         val parsed = candidate.toHttpUrlOrNull() ?: return null
         if (parsed.scheme != "http" && parsed.scheme != "https") return null
         if (parsed.host.isBlank()) return null
-        if (!parsed.host.contains('.') && !parsed.host.equals("localhost", ignoreCase = true)) {
+        val isLocalhost = parsed.host.equals("localhost", ignoreCase = true) ||
+            parsed.host.endsWith(".localhost", ignoreCase = true)
+        if (isLocalhost) {
+            return if (allowLocalhost) parsed else null
+        }
+        if (!parsed.host.contains('.')) {
             return null
         }
         return parsed

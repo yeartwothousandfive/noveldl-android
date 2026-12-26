@@ -84,6 +84,7 @@ class LnReaderJsRuntime(
     private val context: Context? = null,
     private val hostFactory: JsRuntimeHostFactory = QuickJsHostFactory,
     private val maxCachedSessions: Int = DEFAULT_MAX_CACHED_SESSIONS,
+    private val allowPrivateNetworkHosts: Boolean = false,
 ) {
     private val sessionCacheMutex = Mutex()
     private val sessionCache = LinkedHashMap<String, CachedSessionEntry>(16, 0.75f, true)
@@ -107,6 +108,7 @@ class LnReaderJsRuntime(
         context = context,
         hostFactory = hostFactory,
         maxCachedSessions = DEFAULT_MAX_CACHED_SESSIONS,
+        allowPrivateNetworkHosts = false,
     )
 
     /**
@@ -145,7 +147,12 @@ class LnReaderJsRuntime(
 
                 val domBridge = JsoupDomBridge(json)
                 domBridgeForCleanup = domBridge
-                val fetchBridge = JsRuntimeFetchBridge(okHttpClient, userAgentProvider, json)
+                val fetchBridge = JsRuntimeFetchBridge(
+                    okHttpClient = okHttpClient,
+                    userAgentProvider = userAgentProvider,
+                    json = json,
+                    allowPrivateNetworkHosts = allowPrivateNetworkHosts,
+                )
 
                 jsHost.function("__native_dom") { reqJson ->
                     domBridge.handle(reqJson)

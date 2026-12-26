@@ -24,8 +24,39 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Abstraction over [WorkManager] queue scheduling/cancellation so [DownloadQueueManager]
+ * can be unit-tested on the JVM without Robolectric.
+ */
+interface QueueWorkScheduler {
+    fun enqueueUniqueQueueWork(): String
+    fun cancelWorkById(workRequestId: String)
+}
+
+internal class WorkManagerQueueWorkScheduler(
+    private val workManager: WorkManager,
+) : QueueWorkScheduler {
+    override fun enqueueUniqueQueueWork(): String {
+        val request = OneTimeWorkRequestBuilder<NovelDownloadWorker>()
+            .addTag(DownloadQueueManager.WORKER_TAG)
+            .build()
+        workManager.enqueueUniqueWork(
+            DownloadQueueManager.UNIQUE_QUEUE_WORK_NAME,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            request,
+        )
+        return request.id.toString()
+    }
+
+    override fun cancelWorkById(workRequestId: String) {
+        val uuid = runCatching { UUID.fromString(workRequestId) }.getOrNull() ?: return
+        workManager.cancelWorkById(uuid)
+    }
+}
 
 data class EnqueueChapterSelection(
     val sourceChapterIndex: Int,
@@ -58,16 +89,40 @@ data class EnqueueDownloadRequest(
  * and unique [WorkManager] execution of [NovelDownloadWorker].
  */
 @Singleton
-class DownloadQueueManager @Inject constructor(
-    private val database: NovelDlDatabase,
+class DownloadQueueManager internal constructor(
     private val jobDao: DownloadJobDao,
     private val chapterDao: DownloadChapterDao,
     private val chapterCacheStorage: ChapterCacheStorage,
     private val exportManager: EpubExportManager,
-    private val workManager: WorkManager,
+    private val workScheduler: QueueWorkScheduler,
     private val json: Json,
     private val logger: AppLogger,
+    private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
 ) {
+    @Inject
+    constructor(
+        database: NovelDlDatabase,
+        jobDao: DownloadJobDao,
+        chapterDao: DownloadChapterDao,
+        chapterCacheStorage: ChapterCacheStorage,
+        exportManager: EpubExportManager,
+        workManager: WorkManager,
+        json: Json,
+        logger: AppLogger,
+    ) : this(
+        jobDao = jobDao,
+        chapterDao = chapterDao,
+        chapterCacheStorage = chapterCacheStorage,
+        exportManager = exportManager,
+        workScheduler = WorkManagerQueueWorkScheduler(workManager),
+        json = json,
+        logger = logger,
+        transactionRunner = { block -> database.withTransaction { block() } },
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> runInTransaction(block: suspend () -> T): T =
+        transactionRunner { block() } as T
     fun observeJobs(): Flow<List<DownloadJob>> = jobDao.observeAll().map { entities ->
         entities.map { entity ->
             entity.toDomain(
@@ -96,7 +151,7 @@ class DownloadQueueManager @Inject constructor(
         require(request.pluginId.isNotBlank()) { "Plugin ID is required." }
 
         val now = System.currentTimeMillis()
-        val jobId = database.withTransaction {
+        val jobId = runInTransaction {
             val insertedJobId = jobDao.insert(
                 DownloadJobEntity(
                     pluginId = request.pluginId,
@@ -173,7 +228,7 @@ class DownloadQueueManager @Inject constructor(
     suspend fun resumeJob(jobId: Long) {
         val job = jobDao.getById(jobId) ?: return
         val now = System.currentTimeMillis()
-        database.withTransaction {
+        runInTransaction {
             chapterDao.resetFailedToPending(jobId)
             val downloadedCount = chapterDao.countByStatus(
                 jobId,
@@ -220,6 +275,18 @@ class DownloadQueueManager @Inject constructor(
         deleteLocalExports: Boolean = false,
     ) {
         val existing = jobDao.getById(jobId)
+        // 1. Cancel the specific WorkManager request before mutating cache/DB state so
+        // in-flight lanes halt cleanly without cancelling unrelated queued jobs' tags.
+        if (existing != null && !existing.parsedStatus.isTerminal && !existing.workRequestId.isNullOrBlank()) {
+            workScheduler.cancelWorkById(existing.workRequestId)
+        }
+        // 2. Tombstone the jobId and wipe chapter cache BEFORE flipping status / deleting DB
+        // rows so a racing lane cannot resurrect the job_<id> directory mid-write.
+        chapterCacheStorage.markJobDeleted(jobId)
+        withContext(Dispatchers.IO) {
+            chapterCacheStorage.deleteJobCache(jobId)
+        }
+        // 3. Flip status to CANCELLED (for any observer/poller) and remove the DB row.
         if (existing != null && !existing.parsedStatus.isTerminal) {
             jobDao.updateStatus(
                 id = jobId,
@@ -231,14 +298,38 @@ class DownloadQueueManager @Inject constructor(
             )
         }
         jobDao.deleteById(jobId)
-        withContext(Dispatchers.IO) {
-            chapterCacheStorage.deleteJobCache(jobId)
-            if (deleteLocalExports && existing != null) {
+        if (deleteLocalExports && existing != null) {
+            withContext(Dispatchers.IO) {
                 parseExportedFiles(existing.outputFilesJson).forEach { record ->
                     exportManager.deleteLocalExport(record)
                 }
             }
         }
+        // 4. If cancelling this job's shared queue work request stopped a worker while other
+        // jobs remain queued, immediately reschedule the queue worker so they keep progressing.
+        if (existing != null && !existing.parsedStatus.isTerminal && jobDao.getNextQueuedJob() != null) {
+            scheduleQueueWorker()
+        }
+    }
+
+    /**
+     * Scans `filesDir/exports/` and deletes any `.epub` files no longer referenced by any
+     * existing download job in Room. Returns the number of pruned files.
+     */
+    suspend fun pruneOrphanedExports(): Int {
+        val referencedPaths = jobDao.getAll()
+            .asSequence()
+            .flatMap { job -> parseExportedFiles(job.outputFilesJson).asSequence() }
+            .map { it.localPath }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val pruned = withContext(Dispatchers.IO) {
+            exportManager.pruneOrphanedExports(referencedPaths)
+        }
+        if (pruned > 0) {
+            logger.i("Queue", "Pruned $pruned orphaned local EPUB export(s)")
+        }
+        return pruned
     }
 
     suspend fun appendNewChaptersToJob(
@@ -252,7 +343,7 @@ class DownloadQueueManager @Inject constructor(
 
         val now = System.currentTimeMillis()
         val clampedParts = UserSettings.clampParallelConnections(parallelParts)
-        database.withTransaction {
+        runInTransaction {
             val nextOrderStart = chapterDao.getMaxOrderIndex(jobId) + 1
             val entities = newChapters.mapIndexed { offset, selection ->
                 DownloadChapterEntity(
@@ -294,22 +385,14 @@ class DownloadQueueManager @Inject constructor(
         jobDao.deleteCompletedAndCancelled()
         withContext(Dispatchers.IO) {
             for (job in finished) {
+                chapterCacheStorage.markJobDeleted(job.id)
                 chapterCacheStorage.deleteJobCache(job.id)
             }
         }
+        pruneOrphanedExports()
     }
 
-    private fun scheduleQueueWorker(): String {
-        val request = OneTimeWorkRequestBuilder<NovelDownloadWorker>()
-            .addTag(WORKER_TAG)
-            .build()
-        workManager.enqueueUniqueWork(
-            UNIQUE_QUEUE_WORK_NAME,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
-            request,
-        )
-        return request.id.toString()
-    }
+    private fun scheduleQueueWorker(): String = workScheduler.enqueueUniqueQueueWork()
 
     companion object {
         const val UNIQUE_QUEUE_WORK_NAME = "noveldl_download_queue_worker"

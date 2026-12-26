@@ -157,9 +157,13 @@ class NovelDownloadWorker @AssistedInject constructor(
             }
         }
 
-        // Re-check status before starting packaging.
+        // Re-check status and deletion tombstone before starting packaging.
         if (isStopped) {
             requeueIfStillActive(jobId)
+            return
+        }
+        if (params.chapterCacheStorage.isJobDeleted(jobId)) {
+            params.chapterCacheStorage.deleteJobCache(jobId)
             return
         }
         val postCrawlJob = params.jobDao.getById(jobId) ?: return

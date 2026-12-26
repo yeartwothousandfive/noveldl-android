@@ -312,10 +312,14 @@ internal class ChapterDownloadLane(
                 }
                 workers.awaitAll()
             }
-            statusBatchWriter.flushAll()
+            if (!params.chapterCacheStorage.isJobDeleted(job.id)) {
+                statusBatchWriter.flushAll()
+            }
         } finally {
             withContext(NonCancellable) {
-                runCatching { statusBatchWriter.flushAll() }
+                if (!params.chapterCacheStorage.isJobDeleted(job.id)) {
+                    runCatching { statusBatchWriter.flushAll() }
+                }
             }
             params.progressTracker.clearJob(job.id)
         }
@@ -373,7 +377,7 @@ internal class ChapterDownloadLane(
                     break
                 }
 
-                if (jobStatusPoller.isPausedOrCancelled()) {
+                if (params.chapterCacheStorage.isJobDeleted(job.id) || jobStatusPoller.isPausedOrCancelled()) {
                     haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
                     break
                 }
@@ -465,14 +469,30 @@ internal class ChapterDownloadLane(
                 if (haltSignal.get() != null) break
 
                 if (fetchedHtml != null) {
+                    if (params.chapterCacheStorage.isJobDeleted(job.id) ||
+                        jobStatusPoller.isPausedOrCancelled(force = true)
+                    ) {
+                        haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
+                        break
+                    }
                     // Atomically persist HTML to disk before buffering its DB status mark;
                     // batch flushing commits multiple marks in one Room transaction so a
                     // chapter is never marked DOWNLOADED without a cached file on disk.
-                    val cachedPath = params.chapterCacheStorage.writeChapter(
-                        jobId = job.id,
-                        orderIndex = chapter.orderIndex,
-                        html = fetchedHtml,
-                    )
+                    val cachedPath = try {
+                        params.chapterCacheStorage.writeChapter(
+                            jobId = job.id,
+                            orderIndex = chapter.orderIndex,
+                            html = fetchedHtml,
+                        )
+                    } catch (_: JobDeletedException) {
+                        haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
+                        break
+                    }
+                    if (params.chapterCacheStorage.isJobDeleted(job.id)) {
+                        params.chapterCacheStorage.deleteJobCache(job.id)
+                        haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
+                        break
+                    }
                     statusBatchWriter.recordAndMaybeFlush(
                         ChapterStatusUpdate.Downloaded(
                             chapterId = chapter.id,
@@ -480,6 +500,11 @@ internal class ChapterDownloadLane(
                             downloadedAt = System.currentTimeMillis(),
                         ),
                     )
+                    if (params.chapterCacheStorage.isJobDeleted(job.id)) {
+                        params.chapterCacheStorage.deleteJobCache(job.id)
+                        haltSignal.compareAndSet(null, PoolHaltReason.PausedOrCancelled)
+                        break
+                    }
                     completedCounter.incrementAndGet()
                     consecutiveFailures.set(0)
                     params.progressTracker.recordChapterFinished(

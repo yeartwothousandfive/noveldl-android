@@ -93,6 +93,7 @@ class NetworkModuleCacheTest {
                 okHttpClient = client,
                 userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
                 json = json,
+                allowPrivateNetworkHosts = true,
             )
             val url = server.url("/catalog/page/1").toString()
 

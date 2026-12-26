@@ -351,7 +351,9 @@ private fun createConfiguredWebView(
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(this, true)
+        // Disable third-party cookies to prevent cross-site cookie injection into the
+        // verification WebView while keeping first-party cookies for Cloudflare clearance.
+        cookieManager.setAcceptThirdPartyCookies(this, false)
 
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(

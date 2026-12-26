@@ -57,6 +57,7 @@ class LnReaderJsRuntimeTest {
             json = json,
             pluginSignatureVerifier = PluginSignatureVerifier(testKeyPair.public),
             dispatcher = Dispatchers.IO,
+            allowPrivateNetworkHosts = true,
         )
     }
 

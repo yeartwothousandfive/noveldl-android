@@ -119,6 +119,7 @@ class PluginBrowseServiceTest {
             json = json,
             pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
+            allowPrivateNetworkHosts = true,
         )
         val logger = AppLogger(TestContext(tempFolder.newFolder("logs")))
         val repoManager = PluginRepositoryManager(

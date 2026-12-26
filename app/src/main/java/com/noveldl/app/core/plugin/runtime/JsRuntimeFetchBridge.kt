@@ -5,10 +5,12 @@ import com.noveldl.app.core.network.CloudflareDetector
 import com.noveldl.app.core.network.UserAgentProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -17,6 +19,10 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.charset.Charset
 import java.util.concurrent.atomic.AtomicReference
 
@@ -53,18 +59,131 @@ internal data class HttpErrorSignal(
     val statusText: String,
 )
 
+internal class BlockedHostException(host: String) :
+    IOException("Blocked URL: private or reserved host '$host' is not permitted.")
+
+/**
+ * Validates plugin fetch destinations against private, loopback, link-local, multicast,
+ * and other non-routable IPv4/IPv6 ranges to mitigate SSRF from untrusted plugin scripts.
+ */
+internal object SsrfGuard {
+    private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+    fun isBlockedHostName(rawHost: String): Boolean {
+        val host = rawHost.trim().trimEnd('.').lowercase()
+        if (host.isEmpty()) return true
+        return host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal")
+    }
+
+    /**
+     * Parses a numeric IP literal (IPv4 or IPv6, with or without brackets) without performing
+     * a DNS lookup, returning `null` for domain names.
+     */
+    fun parseIpLiteralOrNull(rawHost: String): InetAddress? {
+        val cleaned = rawHost.trim().removePrefix("[").removeSuffix("]")
+        val isLiteral = IPV4_LITERAL_REGEX.matches(cleaned) || cleaned.contains(':')
+        if (!isLiteral) return null
+        return runCatching { InetAddress.getByName(cleaned) }.getOrNull()
+    }
+
+    fun isPrivateOrReservedAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress ||
+            address.isLoopbackAddress ||
+            address.isLinkLocalAddress ||
+            address.isSiteLocalAddress ||
+            address.isMulticastAddress
+        ) {
+            return true
+        }
+        val bytes = address.address
+        return when (address) {
+            is Inet4Address -> isPrivateOrReservedIpv4(bytes)
+            is Inet6Address -> isPrivateOrReservedIpv6(bytes)
+            else -> true
+        }
+    }
+
+    private fun isPrivateOrReservedIpv4(bytes: ByteArray): Boolean {
+        if (bytes.size != 4) return true
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        return when {
+            b0 == 0 -> true // 0.0.0.0/8 (this network)
+            b0 == 10 -> true // 10.0.0.0/8 (RFC 1918)
+            b0 == 100 && (b1 and 0xC0) == 64 -> true // 100.64.0.0/10 (CGNAT)
+            b0 == 127 -> true // 127.0.0.0/8 (loopback)
+            b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 (link-local / cloud metadata)
+            b0 == 172 && (b1 and 0xF0) == 16 -> true // 172.16.0.0/12 (RFC 1918)
+            b0 == 192 && b1 == 168 -> true // 192.168.0.0/16 (RFC 1918)
+            (b0 and 0xF0) == 224 -> true // 224.0.0.0/4 (multicast)
+            (b0 and 0xF0) == 240 -> true // 240.0.0.0/4 (reserved / broadcast)
+            else -> false
+        }
+    }
+
+    private fun isPrivateOrReservedIpv6(bytes: ByteArray): Boolean {
+        if (bytes.size != 16) return true
+        // Unspecified (::)
+        if (bytes.all { it == 0.toByte() }) return true
+        // Loopback (::1)
+        if (bytes.take(15).all { it == 0.toByte() } && bytes[15] == 1.toByte()) return true
+        // IPv4-mapped IPv6 (::ffff:0:0/96)
+        val isIpv4Mapped = bytes.take(10).all { it == 0.toByte() } &&
+            bytes[10] == 0xFF.toByte() &&
+            bytes[11] == 0xFF.toByte()
+        if (isIpv4Mapped) {
+            return isPrivateOrReservedIpv4(bytes.copyOfRange(12, 16))
+        }
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        return when {
+            (b0 and 0xFE) == 0xFC -> true // fc00::/7 (unique local)
+            b0 == 0xFE && (b1 and 0xC0) == 0x80 -> true // fe80::/10 (link-local)
+            b0 == 0xFF -> true // ff00::/8 (multicast)
+            else -> false
+        }
+    }
+}
+
 /**
  * Bridges LNReader plugin `@libs/fetch` (`fetchApi`, `fetchText`) and global `fetch`
- * requests to [OkHttpClient] with scheme validation, charset decoding, and default headers.
+ * requests to [OkHttpClient] with scheme validation, SSRF private-IP blocking,
+ * charset decoding, and default headers.
  */
 internal class JsRuntimeFetchBridge(
     private val okHttpClient: OkHttpClient,
     private val userAgentProvider: UserAgentProvider,
     json: Json,
+    private val allowPrivateNetworkHosts: Boolean = false,
+    private val dnsResolver: (String) -> Array<InetAddress> = { host -> InetAddress.getAllByName(host) },
 ) {
     private val bridgeJson = Json(json) { encodeDefaults = true }
     private val lastChallenge = AtomicReference<ChallengeSignal?>(null)
     private val lastHttpError = AtomicReference<HttpErrorSignal?>(null)
+    private val effectiveClient: OkHttpClient = if (allowPrivateNetworkHosts) {
+        okHttpClient
+    } else {
+        okHttpClient.newBuilder()
+            .dns(
+                Dns { hostname ->
+                    if (SsrfGuard.isBlockedHostName(hostname)) {
+                        throw BlockedHostException(hostname)
+                    }
+                    val resolved = dnsResolver(hostname)
+                    if (resolved.isEmpty()) {
+                        throw UnknownHostException("Unable to resolve host '$hostname'")
+                    }
+                    if (resolved.any { SsrfGuard.isPrivateOrReservedAddress(it) }) {
+                        throw BlockedHostException(hostname)
+                    }
+                    resolved.toList()
+                },
+            )
+            .build()
+    }
 
     fun clearLastChallenge() {
         lastChallenge.set(null)
@@ -102,6 +221,18 @@ internal class JsRuntimeFetchBridge(
                     statusText = "Blocked URL",
                     url = req.url,
                     error = "Only http:// and https:// URLs are permitted.",
+                ),
+            )
+        }
+
+        if (!allowPrivateNetworkHosts && isHostBlockedForSsrf(httpUrl.host)) {
+            return@withContext bridgeJson.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Blocked URL",
+                    url = httpUrl.toString(),
+                    error = "Blocked URL",
                 ),
             )
         }
@@ -173,7 +304,7 @@ internal class JsRuntimeFetchBridge(
         }
 
         try {
-            okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
                 val rawBytes = response.body?.bytes() ?: ByteArray(0)
                 val charset = resolveCharset(req.encoding, response.body?.contentType()?.charset())
                 val bodyText = String(rawBytes, charset)
@@ -212,6 +343,16 @@ internal class JsRuntimeFetchBridge(
                     ),
                 )
             }
+        } catch (e: BlockedHostException) {
+            bridgeJson.encodeToString(
+                NativeFetchResponse(
+                    ok = false,
+                    status = 0,
+                    statusText = "Blocked URL",
+                    url = httpUrl.toString(),
+                    error = "Blocked URL",
+                ),
+            )
         } catch (e: IOException) {
             bridgeJson.encodeToString(
                 NativeFetchResponse(
@@ -225,6 +366,18 @@ internal class JsRuntimeFetchBridge(
         }
     }
 
+    private suspend fun isHostBlockedForSsrf(host: String): Boolean {
+        if (SsrfGuard.isBlockedHostName(host)) return true
+        // Check IP literal strings first so private/reserved literals are blocked without DNS.
+        SsrfGuard.parseIpLiteralOrNull(host)?.let { literalAddress ->
+            return SsrfGuard.isPrivateOrReservedAddress(literalAddress)
+        }
+        val resolved = withTimeoutOrNull(DNS_LOOKUP_TIMEOUT_MS) {
+            runCatching { dnsResolver(host) }.getOrNull()
+        } ?: return false
+        return resolved.any { SsrfGuard.isPrivateOrReservedAddress(it) }
+    }
+
     private fun resolveCharset(requestedEncoding: String?, responseCharset: Charset?): Charset {
         if (!requestedEncoding.isNullOrBlank()) {
             val normalized = requestedEncoding.trim()
@@ -235,5 +388,6 @@ internal class JsRuntimeFetchBridge(
 
     companion object {
         private val METHODS_WITH_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")
+        private const val DNS_LOOKUP_TIMEOUT_MS = 3_000L
     }
 }
