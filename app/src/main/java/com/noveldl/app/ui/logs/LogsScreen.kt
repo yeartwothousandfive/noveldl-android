@@ -75,11 +75,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.download.DownloadQueueManager
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.logging.LogEntry
 import com.noveldl.app.core.logging.LogLevel
+import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -94,13 +94,13 @@ import javax.inject.Inject
 @HiltViewModel
 class LogsViewModel @Inject constructor(
     private val appLogger: AppLogger,
-    installedPluginDao: InstalledPluginDao,
+    pluginRepositoryManager: PluginRepositoryManager,
     downloadQueueManager: DownloadQueueManager,
 ) : ViewModel() {
 
     val entries: StateFlow<List<LogEntry>> = appLogger.entries
 
-    val installedPluginCount: StateFlow<Int> = installedPluginDao.observeAll()
+    val installedPluginCount: StateFlow<Int> = pluginRepositoryManager.observeInstalledPlugins()
         .map { it.size }
         .stateIn(
             scope = viewModelScope,

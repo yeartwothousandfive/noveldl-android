@@ -4,17 +4,16 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.noveldl.app.core.browse.NovelUrlMatcher
-import com.noveldl.app.core.database.entity.DownloadJobEntity
-import com.noveldl.app.core.database.entity.DownloadJobStatus
-import com.noveldl.app.core.database.entity.ExportedEpubRecord
+import com.noveldl.app.core.common.AppError
+import com.noveldl.app.core.download.DownloadJob
 import com.noveldl.app.core.download.DownloadProgressTracker
 import com.noveldl.app.core.download.DownloadQueueManager
+import com.noveldl.app.core.download.DownloadStatus
 import com.noveldl.app.core.download.EnqueueDownloadRequest
+import com.noveldl.app.core.download.ExportedEpub
 import com.noveldl.app.core.download.IncrementalUpdateCheckResult
 import com.noveldl.app.core.download.IncrementalUpdateService
 import com.noveldl.app.core.download.JobLiveProgress
-import com.noveldl.app.core.epub.EpubExportManager
-import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.preferences.AppPreferences
 import com.noveldl.app.core.preferences.UserSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -29,15 +28,15 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class DownloadJobItemUi(
-    val entity: DownloadJobEntity,
-    val status: DownloadJobStatus,
-    val exportedFiles: List<ExportedEpubRecord>,
+    val job: DownloadJob,
+    val status: DownloadStatus,
+    val exportedFiles: List<ExportedEpub>,
     val liveProgress: JobLiveProgress? = null,
     val isCheckingUpdates: Boolean = false,
 ) {
     val progressFraction: Float
-        get() = if (entity.totalChapters > 0) {
-            ((entity.completedChapters + entity.failedChapters).toFloat() / entity.totalChapters.toFloat())
+        get() = if (job.totalChapters > 0) {
+            ((job.completedChapters + job.failedChapters).toFloat() / job.totalChapters.toFloat())
                 .coerceIn(0f, 1f)
         } else {
             0f
@@ -76,7 +75,6 @@ class QueueViewModel @Inject constructor(
     private val queueManager: DownloadQueueManager,
     private val progressTracker: DownloadProgressTracker,
     private val incrementalUpdateService: IncrementalUpdateService,
-    private val exportManager: EpubExportManager,
     private val appPreferences: AppPreferences,
 ) : ViewModel() {
 
@@ -87,13 +85,13 @@ class QueueViewModel @Inject constructor(
         progressTracker.progressByJob,
         transient,
     ) { jobs, liveMap, ui ->
-        val mapped = jobs.map { entity ->
+        val mapped = jobs.map { job ->
             DownloadJobItemUi(
-                entity = entity,
-                status = entity.parsedStatus,
-                exportedFiles = queueManager.parseExportedFiles(entity.outputFilesJson),
-                liveProgress = liveMap[entity.id],
-                isCheckingUpdates = entity.id in ui.checkingUpdateJobIds,
+                job = job,
+                status = job.status,
+                exportedFiles = job.exportedFiles,
+                liveProgress = liveMap[job.id],
+                isCheckingUpdates = job.id in ui.checkingUpdateJobIds,
             )
         }
         QueueUiState(
@@ -143,7 +141,7 @@ class QueueViewModel @Inject constructor(
         }
     }
 
-    fun checkForUpdates(job: DownloadJobEntity) {
+    fun checkForUpdates(job: DownloadJob) {
         if (job.id in transient.value.checkingUpdateJobIds) return
         viewModelScope.launch {
             transient.update { it.copy(checkingUpdateJobIds = it.checkingUpdateJobIds + job.id) }
@@ -157,11 +155,14 @@ class QueueViewModel @Inject constructor(
                     transient.update { it.copy(pendingUpdatePrompt = check) }
                 }
             }.onFailure { err ->
-                val runtimeErr = err as? PluginRuntimeException
-                if (runtimeErr?.isCloudflareChallenge == true) {
-                    val cfUrl = runtimeErr.url?.takeIf { it.isNotBlank() }
-                        ?: job.novelUrl.takeIf { it.isNotBlank() }
-                        ?: job.pluginSite
+                val fallbackUrl = job.novelUrl.takeIf { it.isNotBlank() } ?: job.pluginSite
+                val appError = AppError.fromThrowable(
+                    error = err,
+                    fallbackMessage = "Unknown error",
+                    fallbackChallengeUrl = fallbackUrl,
+                )
+                if (appError.isCloudflareChallenge) {
+                    val cfUrl = appError.challengeUrlOr(fallbackUrl)
                     val safeUrl = NovelUrlMatcher.normalizeInputUrl(cfUrl)?.toString()
                     if (safeUrl != null) {
                         transient.update {
@@ -177,7 +178,7 @@ class QueueViewModel @Inject constructor(
                         return@onFailure
                     }
                 }
-                showSnackbar("Update check failed: ${err.message ?: "Unknown error"}")
+                showSnackbar("Update check failed: ${appError.message}")
             }
         }
     }
@@ -238,7 +239,7 @@ class QueueViewModel @Inject constructor(
         }
     }
 
-    fun openWebViewForJob(job: DownloadJobEntity) {
+    fun openWebViewForJob(job: DownloadJob) {
         val rawCandidate = job.challengeUrl?.takeIf { it.isNotBlank() }
             ?: job.novelUrl.takeIf { it.isNotBlank() }
             ?: job.pluginSite
@@ -281,7 +282,7 @@ class QueueViewModel @Inject constructor(
                     viewModelScope.launch { queueManager.resumeJob(challenge.jobId) }
                 }
                 QueueWebViewRetryMode.CHECK_UPDATES -> {
-                    val target = uiState.value.jobs.firstOrNull { it.entity.id == challenge.jobId }?.entity
+                    val target = uiState.value.jobs.firstOrNull { it.job.id == challenge.jobId }?.job
                     if (target != null) {
                         checkForUpdates(target)
                     }
@@ -290,12 +291,12 @@ class QueueViewModel @Inject constructor(
         }
     }
 
-    fun resolveShareUri(record: ExportedEpubRecord): Uri? =
-        exportManager.resolveShareUri(record)
+    fun resolveShareUri(record: ExportedEpub): Uri? =
+        queueManager.resolveShareUri(record)
 
-    fun saveCopyToUri(record: ExportedEpubRecord, destinationUri: Uri) {
+    fun saveCopyToUri(record: ExportedEpub, destinationUri: Uri) {
         viewModelScope.launch {
-            val result = exportManager.copyToDocumentUri(record, destinationUri)
+            val result = queueManager.copyExportToDocumentUri(record, destinationUri)
             result.onSuccess {
                 showSnackbar("Saved ${record.fileName}.")
             }.onFailure { err ->

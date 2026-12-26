@@ -48,13 +48,22 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
 
 - `core/browse` — URL auto-matcher (`NovelUrlMatcher`), chapter range parser
   (`ChapterRangeSelector`), multi-source search (`PluginBrowseService`).
+- `core/common` — Unified service→UI error model (`AppError`: `Cloudflare`,
+  `Network`, `Plugin`, `Unknown`). Keep `PluginRuntimeException` internal to
+  the plugin/worker layers; convert at service boundaries via
+  `AppError.fromThrowable(...)`.
 - `core/database` — Room SQLite schema
   (`plugin_repositories`, `available_plugins`, `installed_plugins`,
-  `download_jobs`, `download_chapters`).
+  `download_jobs`, `download_chapters`). Entities/DAOs are confined to
+  `core/database`, `core/download`, and `core/plugin/repository` — UI reads
+  domain models (`InstalledPlugin`, `AvailablePlugin`, `PluginRepository`,
+  `DownloadJob`, `ExportedEpub`, `DownloadStatus`).
 - `core/download` — Multi-part partition planner (`DownloadPartPlanner`),
   live speed/part bus (`DownloadProgressTracker`), per-chapter disk cache
   (`ChapterCacheStorage`), incremental updater (`IncrementalUpdateService`),
-  queue manager (`DownloadQueueManager`), foreground `NovelDownloadWorker`.
+  queue manager (`DownloadQueueManager`), foreground `NovelDownloadWorker`
+  orchestrating `ChapterDownloadLane`, `EpubPackager`,
+  `DownloadProgressReporter`, and `DownloadWorkerParams`.
 - `core/epub` — Pure-Kotlin EPUB 3.0 builder (`EpubBuilder`), XHTML 5 sanitizer
   (`EpubHtmlSanitizer`), multi-volume planner (`EpubVolumePlanner`), image
   validator (`EpubImageFetcher`, `ImageFormatDetector`), `MediaStore` +
@@ -65,9 +74,11 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
   `CloudflareDetector`.
 - `core/plugin` — Import-only manifest parser, script storage, sandboxed
   `quickjs-kt` LNReader runtime (`LnReaderJsRuntime`, `JsoupDomBridge`,
-  `JsRuntimeFetchBridge`).
+  `JsRuntimeFetchBridge`, `LnReaderJsBootstrap` loading
+  `res/raw/lnreader_bootstrap.js`).
 - `ui/*` — Jetpack Compose Material 3 screens (`browse`, `source`, `novel`,
-  `queue`, `plugins`, `settings`, `logs`, `webview`, `navigation`).
+  `queue`, `plugins`, `settings`, `logs`, `webview`, `navigation`) and focused
+  reusable components (`ui/components/`).
 
 ## Key dependencies & caveats
 

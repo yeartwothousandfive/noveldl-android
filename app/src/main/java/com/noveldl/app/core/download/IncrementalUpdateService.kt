@@ -1,8 +1,8 @@
 package com.noveldl.app.core.download
 
 import com.noveldl.app.core.browse.PluginBrowseService
+import com.noveldl.app.core.common.AppError
 import com.noveldl.app.core.database.dao.DownloadChapterDao
-import com.noveldl.app.core.database.entity.DownloadJobEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.plugin.model.SourceNovel
@@ -11,7 +11,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 data class IncrementalUpdateCheckResult(
-    val job: DownloadJobEntity,
+    val job: DownloadJob,
     val totalRemoteChapters: Int,
     val newChapters: List<EnqueueChapterSelection>,
     val updatedNovel: SourceNovel,
@@ -29,7 +29,7 @@ class IncrementalUpdateService @Inject constructor(
     private val logger: AppLogger,
 ) {
 
-    suspend fun checkForNewChapters(job: DownloadJobEntity): Result<IncrementalUpdateCheckResult> =
+    suspend fun checkForNewChapters(job: DownloadJob): Result<IncrementalUpdateCheckResult> =
         try {
             logger.i("Updates", "Checking updates for job #${job.id} '${job.novelTitle}' (${job.pluginId})")
             val loaded = browseService.fetchNovelDetails(job.pluginId, job.novelPath).getOrThrow()
@@ -85,7 +85,13 @@ class IncrementalUpdateService @Inject constructor(
             throw e
         } catch (t: Throwable) {
             logger.e("Updates", "Failed checking updates for job #${job.id}: ${t.message}", t)
-            Result.failure(t)
+            Result.failure(
+                AppError.fromThrowable(
+                    error = t,
+                    fallbackMessage = "Update check failed",
+                    fallbackChallengeUrl = job.novelUrl.ifBlank { job.pluginSite },
+                ),
+            )
         }
 
     companion object {

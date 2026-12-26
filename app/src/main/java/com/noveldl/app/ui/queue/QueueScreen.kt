@@ -72,8 +72,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.noveldl.app.core.database.entity.DownloadJobStatus
-import com.noveldl.app.core.database.entity.ExportedEpubRecord
+import com.noveldl.app.core.download.DownloadStatus
+import com.noveldl.app.core.download.ExportedEpub
 import com.noveldl.app.core.download.JobLiveProgress
 import com.noveldl.app.core.download.PartLaneState
 import com.noveldl.app.core.epub.EpubExportManager
@@ -94,7 +94,7 @@ fun QueueScreen(
     var showClearFinishedDialog by rememberSaveable { mutableStateOf(false) }
     var jobPendingDeletion by remember { mutableStateOf<DownloadJobItemUi?>(null) }
     var deleteExportedFilesToo by rememberSaveable { mutableStateOf(false) }
-    var recordPendingSaveAs by remember { mutableStateOf<ExportedEpubRecord?>(null) }
+    var recordPendingSaveAs by remember { mutableStateOf<ExportedEpub?>(null) }
 
     val saveCopyLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(EpubExportManager.EPUB_MIME_TYPE),
@@ -152,19 +152,19 @@ fun QueueScreen(
             ) {
                 items(
                     items = state.jobs,
-                    key = { it.entity.id },
+                    key = { it.job.id },
                 ) { item ->
                     DownloadJobCard(
                         item = item,
-                        onPause = { viewModel.pauseJob(item.entity.id) },
-                        onResume = { viewModel.resumeJob(item.entity.id) },
-                        onCancel = { viewModel.cancelJob(item.entity.id) },
-                        onCheckUpdates = { viewModel.checkForUpdates(item.entity) },
+                        onPause = { viewModel.pauseJob(item.job.id) },
+                        onResume = { viewModel.resumeJob(item.job.id) },
+                        onCancel = { viewModel.cancelJob(item.job.id) },
+                        onCheckUpdates = { viewModel.checkForUpdates(item.job) },
                         onRequestDelete = {
                             deleteExportedFilesToo = false
                             jobPendingDeletion = item
                         },
-                        onVerifyCloudflare = { viewModel.openWebViewForJob(item.entity) },
+                        onVerifyCloudflare = { viewModel.openWebViewForJob(item.job) },
                         onShareRecord = { record ->
                             val uri = viewModel.resolveShareUri(record)
                             if (uri == null) {
@@ -174,7 +174,7 @@ fun QueueScreen(
                                     context = context,
                                     uri = uri,
                                     fileName = record.fileName,
-                                    title = item.entity.novelTitle,
+                                    title = item.job.novelTitle,
                                 ).onFailure { err ->
                                     viewModel.showSnackbar(err.message ?: "Unable to share EPUB.")
                                 }
@@ -292,7 +292,7 @@ fun QueueScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Remove \"${target.entity.novelTitle}\" and its cached chapters from the queue?",
+                        text = "Remove \"${target.job.novelTitle}\" and its cached chapters from the queue?",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (target.exportedFiles.isNotEmpty()) {
@@ -315,7 +315,7 @@ fun QueueScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val id = target.entity.id
+                        val id = target.job.id
                         val removeExports = deleteExportedFilesToo
                         jobPendingDeletion = null
                         viewModel.deleteJob(id, deleteLocalExports = removeExports)
@@ -381,11 +381,11 @@ private fun DownloadJobCard(
     onCheckUpdates: () -> Unit,
     onRequestDelete: () -> Unit,
     onVerifyCloudflare: () -> Unit,
-    onShareRecord: (ExportedEpubRecord) -> Unit,
-    onOpenRecord: (ExportedEpubRecord) -> Unit,
-    onSaveAsRecord: (ExportedEpubRecord) -> Unit,
+    onShareRecord: (ExportedEpub) -> Unit,
+    onOpenRecord: (ExportedEpub) -> Unit,
+    onSaveAsRecord: (ExportedEpub) -> Unit,
 ) {
-    val job = item.entity
+    val job = item.job
     val status = item.status
     val liveProgress = item.liveProgress
 
@@ -472,19 +472,19 @@ private fun DownloadJobCard(
             }
 
             // Progress bar(s) & current chapter status for active or paused jobs
-            if (status == DownloadJobStatus.RUNNING ||
-                status == DownloadJobStatus.QUEUED ||
-                status == DownloadJobStatus.PACKAGING ||
-                status == DownloadJobStatus.PAUSED
+            if (status == DownloadStatus.RUNNING ||
+                status == DownloadStatus.QUEUED ||
+                status == DownloadStatus.PACKAGING ||
+                status == DownloadStatus.PAUSED
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (status == DownloadJobStatus.RUNNING &&
+                    if (status == DownloadStatus.RUNNING &&
                         liveProgress != null &&
                         liveProgress.parts.size > 1
                     ) {
                         MultiPartSegmentedProgress(liveProgress = liveProgress)
-                    } else if (status == DownloadJobStatus.PACKAGING ||
-                        (status == DownloadJobStatus.QUEUED && job.completedChapters == 0)
+                    } else if (status == DownloadStatus.PACKAGING ||
+                        (status == DownloadStatus.QUEUED && job.completedChapters == 0)
                     ) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else {
@@ -494,12 +494,12 @@ private fun DownloadJobCard(
                         )
                     }
                     val subtitle = when {
-                        status == DownloadJobStatus.PACKAGING ->
+                        status == DownloadStatus.PACKAGING ->
                             job.currentChapterTitle ?: "Packaging EPUB 3..."
-                        status == DownloadJobStatus.QUEUED -> "Waiting in queue..."
-                        status == DownloadJobStatus.PAUSED && job.isCloudflareBlocked ->
+                        status == DownloadStatus.QUEUED -> "Waiting in queue..."
+                        status == DownloadStatus.PAUSED && job.isCloudflareBlocked ->
                             "Paused — Cloudflare verification needed"
-                        status == DownloadJobStatus.PAUSED -> "Paused (progress cached on disk)"
+                        status == DownloadStatus.PAUSED -> "Paused (progress cached on disk)"
                         liveProgress?.cooldownActive == true ->
                             "Rate-limit detected — cooling down briefly..."
                         !job.currentChapterTitle.isNullOrBlank() ->
@@ -520,12 +520,12 @@ private fun DownloadJobCard(
             if (!job.errorMessage.isNullOrBlank()) {
                 val containerColor = when {
                     job.isCloudflareBlocked -> MaterialTheme.colorScheme.tertiaryContainer
-                    status == DownloadJobStatus.COMPLETED -> MaterialTheme.colorScheme.secondaryContainer
+                    status == DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.secondaryContainer
                     else -> MaterialTheme.colorScheme.errorContainer
                 }
                 val contentColor = when {
                     job.isCloudflareBlocked -> MaterialTheme.colorScheme.onTertiaryContainer
-                    status == DownloadJobStatus.COMPLETED -> MaterialTheme.colorScheme.onSecondaryContainer
+                    status == DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.onSecondaryContainer
                     else -> MaterialTheme.colorScheme.onErrorContainer
                 }
                 Surface(
@@ -558,7 +558,7 @@ private fun DownloadJobCard(
             }
 
             // Completed EPUB export file(s)
-            if (status == DownloadJobStatus.COMPLETED && item.exportedFiles.isNotEmpty()) {
+            if (status == DownloadStatus.COMPLETED && item.exportedFiles.isNotEmpty()) {
                 HorizontalDivider()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item.exportedFiles.forEach { record ->
@@ -578,8 +578,8 @@ private fun DownloadJobCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 when (status) {
-                    DownloadJobStatus.RUNNING,
-                    DownloadJobStatus.QUEUED,
+                    DownloadStatus.RUNNING,
+                    DownloadStatus.QUEUED,
                     -> {
                         FilledTonalButton(onClick = onPause) {
                             Icon(
@@ -601,7 +601,7 @@ private fun DownloadJobCard(
                         }
                     }
 
-                    DownloadJobStatus.PACKAGING -> {
+                    DownloadStatus.PACKAGING -> {
                         OutlinedButton(onClick = onCancel) {
                             Icon(
                                 imageVector = Icons.Rounded.Cancel,
@@ -613,7 +613,7 @@ private fun DownloadJobCard(
                         }
                     }
 
-                    DownloadJobStatus.PAUSED -> {
+                    DownloadStatus.PAUSED -> {
                         if (job.isCloudflareBlocked) {
                             Button(onClick = onVerifyCloudflare) {
                                 Icon(
@@ -639,8 +639,8 @@ private fun DownloadJobCard(
                         }
                     }
 
-                    DownloadJobStatus.FAILED,
-                    DownloadJobStatus.CANCELLED,
+                    DownloadStatus.FAILED,
+                    DownloadStatus.CANCELLED,
                     -> {
                         Button(onClick = onResume) {
                             Icon(
@@ -649,11 +649,11 @@ private fun DownloadJobCard(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (status == DownloadJobStatus.FAILED) "Retry" else "Resume")
+                            Text(if (status == DownloadStatus.FAILED) "Retry" else "Resume")
                         }
                     }
 
-                    DownloadJobStatus.COMPLETED -> {
+                    DownloadStatus.COMPLETED -> {
                         OutlinedButton(
                             onClick = onCheckUpdates,
                             enabled = !item.isCheckingUpdates,
@@ -765,7 +765,7 @@ private fun MultiPartSegmentedProgress(liveProgress: JobLiveProgress) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExportedEpubRow(
-    record: ExportedEpubRecord,
+    record: ExportedEpub,
     onShare: () -> Unit,
     onOpen: () -> Unit,
     onSaveAs: () -> Unit,
@@ -867,41 +867,41 @@ private fun ExportedEpubRow(
 
 @Composable
 private fun StatusBadge(
-    status: DownloadJobStatus,
+    status: DownloadStatus,
     isCloudflare: Boolean,
 ) {
     val (label, container, content) = when {
-        status == DownloadJobStatus.PAUSED && isCloudflare -> Triple(
+        status == DownloadStatus.PAUSED && isCloudflare -> Triple(
             "Cloudflare",
             MaterialTheme.colorScheme.tertiaryContainer,
             MaterialTheme.colorScheme.onTertiaryContainer,
         )
-        status == DownloadJobStatus.RUNNING -> Triple(
+        status == DownloadStatus.RUNNING -> Triple(
             "Downloading",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer,
         )
-        status == DownloadJobStatus.PACKAGING -> Triple(
+        status == DownloadStatus.PACKAGING -> Triple(
             "Packaging EPUB",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer,
         )
-        status == DownloadJobStatus.QUEUED -> Triple(
+        status == DownloadStatus.QUEUED -> Triple(
             "Queued",
             MaterialTheme.colorScheme.secondaryContainer,
             MaterialTheme.colorScheme.onSecondaryContainer,
         )
-        status == DownloadJobStatus.PAUSED -> Triple(
+        status == DownloadStatus.PAUSED -> Triple(
             "Paused",
             MaterialTheme.colorScheme.surfaceVariant,
             MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        status == DownloadJobStatus.COMPLETED -> Triple(
+        status == DownloadStatus.COMPLETED -> Triple(
             "Completed",
             MaterialTheme.colorScheme.primaryContainer,
             MaterialTheme.colorScheme.onPrimaryContainer,
         )
-        status == DownloadJobStatus.FAILED -> Triple(
+        status == DownloadStatus.FAILED -> Triple(
             "Failed",
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer,

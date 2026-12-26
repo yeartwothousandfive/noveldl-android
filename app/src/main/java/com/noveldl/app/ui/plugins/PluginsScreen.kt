@@ -79,8 +79,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
-import com.noveldl.app.core.database.entity.PluginRepositoryEntity
+import com.noveldl.app.core.plugin.model.AvailablePlugin
+import com.noveldl.app.core.plugin.model.InstalledPlugin
+import com.noveldl.app.core.plugin.model.PluginRepository
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,8 +101,8 @@ fun PluginsScreen(
     val scope = rememberCoroutineScope()
 
     var showAddRepoDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingUninstall by remember { mutableStateOf<InstalledPluginEntity?>(null) }
-    var pendingDeleteRepo by remember { mutableStateOf<PluginRepositoryEntity?>(null) }
+    var pendingUninstall by remember { mutableStateOf<InstalledPlugin?>(null) }
+    var pendingDeleteRepo by remember { mutableStateOf<PluginRepository?>(null) }
 
     val localScriptPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -329,7 +330,7 @@ private fun InstalledPluginsTab(
     hasCatalog: Boolean,
     onUpdateAll: () -> Unit,
     onUpdate: (InstalledPluginUiItem) -> Unit,
-    onRequestUninstall: (InstalledPluginEntity) -> Unit,
+    onRequestUninstall: (InstalledPlugin) -> Unit,
     onOpenCatalog: () -> Unit,
     onAddRepo: () -> Unit,
 ) {
@@ -469,7 +470,7 @@ private fun CatalogPluginsTab(
     languages: List<String>,
     onSearchQueryChange: (String) -> Unit,
     onLanguageSelected: (String) -> Unit,
-    onInstall: (com.noveldl.app.core.database.entity.AvailablePluginEntity) -> Unit,
+    onInstall: (AvailablePlugin) -> Unit,
     onAddRepo: () -> Unit,
 ) {
     if (totalCatalogCount == 0) {
@@ -623,11 +624,11 @@ private fun CatalogPluginsTab(
 
 @Composable
 private fun RepositoriesTab(
-    repositories: List<PluginRepositoryEntity>,
+    repositories: List<PluginRepository>,
     isRefreshing: Boolean,
     onToggleEnabled: (Long, Boolean) -> Unit,
     onRefresh: (Long) -> Unit,
-    onRequestDelete: (PluginRepositoryEntity) -> Unit,
+    onRequestDelete: (PluginRepository) -> Unit,
     onAddRepo: () -> Unit,
 ) {
     LazyColumn(

@@ -6,8 +6,8 @@ import com.noveldl.app.core.browse.GlobalSearchPluginOutcome
 import com.noveldl.app.core.browse.MatchedNovelUrl
 import com.noveldl.app.core.browse.NovelUrlMatcher
 import com.noveldl.app.core.browse.PluginBrowseService
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
-import com.noveldl.app.core.plugin.model.PluginRuntimeException
+import com.noveldl.app.core.common.AppError
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,12 +26,12 @@ data class WebViewChallengeRequest(
 )
 
 data class GlobalSearchSectionUi(
-    val plugin: InstalledPluginEntity,
+    val plugin: InstalledPlugin,
     val outcome: GlobalSearchPluginOutcome,
 )
 
 data class BrowseUiState(
-    val installedPlugins: List<InstalledPluginEntity> = emptyList(),
+    val installedPlugins: List<InstalledPlugin> = emptyList(),
     val urlInput: String = "",
     val isUrlValid: Boolean = false,
     val parsedUrlHost: String? = null,
@@ -180,11 +180,16 @@ class BrowseViewModel @Inject constructor(
             val outcome = result.fold(
                 onSuccess = { novels -> GlobalSearchPluginOutcome.Success(novels) },
                 onFailure = { err ->
-                    val runtimeErr = err as? PluginRuntimeException
+                    val appError = AppError.fromThrowable(
+                        error = err,
+                        fallbackMessage = "Search failed",
+                        fallbackChallengeUrl = plugin.site,
+                    )
                     GlobalSearchPluginOutcome.Error(
-                        message = err.message ?: "Search failed",
-                        isCloudflareChallenge = runtimeErr?.isCloudflareChallenge == true,
-                        challengeUrl = runtimeErr?.url?.takeIf { it.isNotBlank() } ?: plugin.site,
+                        message = appError.message,
+                        isCloudflareChallenge = appError.isCloudflareChallenge,
+                        challengeUrl = appError.challengeUrlOr(plugin.site),
+                        error = appError,
                     )
                 },
             )

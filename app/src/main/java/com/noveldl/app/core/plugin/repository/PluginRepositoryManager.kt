@@ -7,11 +7,15 @@ import com.noveldl.app.core.database.entity.AvailablePluginEntity
 import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
+import com.noveldl.app.core.plugin.model.AvailablePlugin
+import com.noveldl.app.core.plugin.model.InstalledPlugin
+import com.noveldl.app.core.plugin.model.PluginRepository
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -46,20 +50,25 @@ open class PluginRepositoryManager @Inject constructor(
     private val json: Json,
     private val logger: AppLogger,
 ) {
-    fun observeRepositories(): Flow<List<PluginRepositoryEntity>> = repositoryDao.observeAll()
+    fun observeRepositories(): Flow<List<PluginRepository>> =
+        repositoryDao.observeAll().map { list -> list.map { it.toDomain() } }
 
-    fun observeAvailablePlugins(): Flow<List<AvailablePluginEntity>> =
-        availablePluginDao.observeAllFromEnabledRepos()
+    fun observeAvailablePlugins(): Flow<List<AvailablePlugin>> =
+        availablePluginDao.observeAllFromEnabledRepos().map { list -> list.map { it.toDomain() } }
 
-    fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> = installedPluginDao.observeAll()
+    fun observeInstalledPlugins(): Flow<List<InstalledPlugin>> =
+        installedPluginDao.observeAll().map { list -> list.map { it.toDomain() } }
 
-    suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
+    suspend fun getInstalledPlugin(pluginId: String): InstalledPlugin? =
+        installedPluginDao.getById(pluginId)?.toDomain()
+
+    suspend fun getInstalledPluginEntity(pluginId: String): InstalledPluginEntity? =
         installedPluginDao.getById(pluginId)
 
     suspend fun addRepository(
         rawUrl: String,
         customName: String? = null,
-    ): Result<PluginRepositoryEntity> = runCatching {
+    ): Result<PluginRepository> = runCatching {
         val normalizedUrl = PluginManifestParser.normalizeRepositoryUrl(rawUrl)
         if (repositoryDao.getByUrl(normalizedUrl) != null) {
             throw IllegalStateException("This repository URL is already added.")
@@ -102,15 +111,17 @@ open class PluginRepositoryManager @Inject constructor(
         availablePluginDao.replaceForRepo(insertedId, entities)
         logger.i("Plugins", "Added repository '$displayName' (${entities.size} plugins)")
 
-        repositoryDao.getById(insertedId)
-            ?: PluginRepositoryEntity(
-                id = insertedId,
-                url = normalizedUrl,
-                name = displayName,
-                enabled = true,
-                pluginCount = entities.size,
-                lastSyncedAt = now,
-            )
+        (
+            repositoryDao.getById(insertedId)
+                ?: PluginRepositoryEntity(
+                    id = insertedId,
+                    url = normalizedUrl,
+                    name = displayName,
+                    enabled = true,
+                    pluginCount = entities.size,
+                    lastSyncedAt = now,
+                )
+            ).toDomain()
     }
 
     suspend fun refreshRepository(repoId: Long): Result<Int> = runCatching {
@@ -176,7 +187,7 @@ open class PluginRepositoryManager @Inject constructor(
         repositoryDao.deleteById(repoId)
     }
 
-    suspend fun installPlugin(plugin: AvailablePluginEntity): Result<InstalledPluginEntity> =
+    suspend fun installPlugin(plugin: AvailablePlugin): Result<InstalledPlugin> =
         runCatching {
             val signature = plugin.signature?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("Plugin script is not signed by a trusted publisher")
@@ -210,24 +221,24 @@ open class PluginRepositoryManager @Inject constructor(
             )
             installedPluginDao.upsert(entity)
             logger.i("Plugins", "Installed plugin '${entity.name}' (${entity.id} v${entity.version})")
-            entity
+            entity.toDomain()
         }.onFailure { err ->
             logger.e("Plugins", "Failed to install plugin '${plugin.pluginId}': ${err.message}", err)
         }
 
-    suspend fun updatePlugin(pluginId: String): Result<InstalledPluginEntity> = runCatching {
+    suspend fun updatePlugin(pluginId: String): Result<InstalledPlugin> = runCatching {
         val candidates = availablePluginDao.getEnabledByPluginId(pluginId)
         val best = candidates.maxWithOrNull { a, b ->
             PluginVersionComparator.compare(a.version, b.version)
         } ?: throw IllegalStateException("No enabled repository provides '$pluginId'.")
 
-        installPlugin(best).getOrThrow()
+        installPlugin(best.toDomain()).getOrThrow()
     }
 
     suspend fun importLocalPlugin(
         fileName: String,
         rawScript: String,
-    ): Result<InstalledPluginEntity> = runCatching {
+    ): Result<InstalledPlugin> = runCatching {
         require(rawScript.isNotBlank()) { "Selected JavaScript file is empty." }
         require(rawScript.toByteArray(Charsets.UTF_8).size <= PluginScriptStorage.MAX_SCRIPT_BYTES) {
             "Selected script exceeds 5 MB limit."
@@ -273,7 +284,7 @@ open class PluginRepositoryManager @Inject constructor(
         )
         installedPluginDao.upsert(entity)
         logger.i("Plugins", "Imported local plugin '${entity.name}' (${entity.id} v${entity.version})")
-        entity
+        entity.toDomain()
     }.onFailure { err ->
         logger.e("Plugins", "Failed to import local plugin '$fileName': ${err.message}", err)
     }

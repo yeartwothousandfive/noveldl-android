@@ -2,9 +2,9 @@ package com.noveldl.app.ui.plugins
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.noveldl.app.core.database.entity.AvailablePluginEntity
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
-import com.noveldl.app.core.database.entity.PluginRepositoryEntity
+import com.noveldl.app.core.plugin.model.AvailablePlugin
+import com.noveldl.app.core.plugin.model.InstalledPlugin
+import com.noveldl.app.core.plugin.model.PluginRepository
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.repository.PluginVersionComparator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,7 +24,7 @@ enum class PluginsTab(val label: String) {
 }
 
 data class InstalledPluginUiItem(
-    val plugin: InstalledPluginEntity,
+    val plugin: InstalledPlugin,
     val availableUpdateVersion: String? = null,
     val isBusy: Boolean = false,
 ) {
@@ -32,7 +32,7 @@ data class InstalledPluginUiItem(
 }
 
 data class AvailablePluginUiItem(
-    val plugin: AvailablePluginEntity,
+    val plugin: AvailablePlugin,
     val repositoryName: String,
     val installedVersion: String? = null,
     val isBusy: Boolean = false,
@@ -51,7 +51,7 @@ data class PluginsUiState(
     val installedPlugins: List<InstalledPluginUiItem> = emptyList(),
     val catalogPlugins: List<AvailablePluginUiItem> = emptyList(),
     val totalCatalogCount: Int = 0,
-    val repositories: List<PluginRepositoryEntity> = emptyList(),
+    val repositories: List<PluginRepository> = emptyList(),
     val updatableCount: Int = 0,
     val isRefreshingRepos: Boolean = false,
     val isAddingRepo: Boolean = false,
@@ -95,7 +95,7 @@ class PluginsViewModel @Inject constructor(
         val installedById = installed.associateBy { it.id }
 
         // Deduplicate available plugins across multiple enabled repos by keeping highest version.
-        val bestAvailableById = LinkedHashMap<String, AvailablePluginEntity>()
+        val bestAvailableById = LinkedHashMap<String, AvailablePlugin>()
         for (item in available) {
             val existing = bestAvailableById[item.pluginId]
             if (existing == null || PluginVersionComparator.isNewer(item.version, existing.version)) {
@@ -276,7 +276,7 @@ class PluginsViewModel @Inject constructor(
         }
     }
 
-    fun installPlugin(plugin: AvailablePluginEntity) {
+    fun installPlugin(plugin: AvailablePlugin) {
         if (plugin.pluginId in interaction.value.busyPluginIds) return
         viewModelScope.launch {
             interaction.update { it.copy(busyPluginIds = it.busyPluginIds + plugin.pluginId) }

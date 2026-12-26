@@ -1,5 +1,6 @@
 package com.noveldl.app.core.browse
 
+import com.noveldl.app.core.common.AppError
 import com.noveldl.app.core.database.dao.AvailablePluginDao
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.database.dao.PluginRepositoryDao
@@ -8,6 +9,7 @@ import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.StaticUserAgentProvider
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
@@ -324,22 +326,37 @@ class PluginBrowseServiceTest {
         assertEquals(plugin.id, detail.plugin.id)
     }
 
+    private fun installedPluginDomain(
+        id: String = "demo-plugin",
+        site: String = server.url("/").toString().trimEnd('/'),
+    ): InstalledPlugin = InstalledPlugin(
+        id = id,
+        name = "Demo Plugin",
+        site = site,
+        lang = "en",
+        version = "1.0.0",
+        iconUrl = "",
+        installedAt = 1L,
+        updatedAt = 1L,
+    )
+
     @Test
     fun searchAcrossPluginsSkipsBlankQuery() = runBlocking {
-        val plugin = installedPlugin()
+        val plugin = installedPluginDomain()
         val updates = service.searchAcrossPlugins(listOf(plugin), query = "   ").toList()
         assertTrue(updates.isEmpty())
     }
 
     @Test
     fun searchAcrossPluginsEmitsLoadingThenErrorForMissingPlugin() = runBlocking {
-        val plugin = installedPlugin(id = "missing", scriptPath = "plugins/missing.js")
+        val plugin = installedPluginDomain(id = "missing")
         // Not in DAO / no script -> will fail
         val updates = service.searchAcrossPlugins(listOf(plugin), query = "abc").toList()
 
         assertEquals(2, updates.size)
         assertTrue(updates[0].outcome is GlobalSearchPluginOutcome.Loading)
-        assertTrue(updates[1].outcome is GlobalSearchPluginOutcome.Error)
+        val errorOutcome = updates[1].outcome as GlobalSearchPluginOutcome.Error
+        assertTrue(errorOutcome.error is AppError)
         assertEquals(plugin.id, updates[0].plugin.id)
         assertEquals(plugin.id, updates[1].plugin.id)
     }

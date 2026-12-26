@@ -1,5 +1,6 @@
 package com.noveldl.app.core.download
 
+import android.net.Uri
 import androidx.room.withTransaction
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -19,6 +20,7 @@ import com.noveldl.app.core.plugin.model.ChapterItem
 import com.noveldl.app.core.preferences.UserSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -66,9 +68,21 @@ class DownloadQueueManager @Inject constructor(
     private val json: Json,
     private val logger: AppLogger,
 ) {
-    fun observeJobs(): Flow<List<DownloadJobEntity>> = jobDao.observeAll()
+    fun observeJobs(): Flow<List<DownloadJob>> = jobDao.observeAll().map { entities ->
+        entities.map { entity ->
+            entity.toDomain(
+                exportedFiles = parseExportedFiles(entity.outputFilesJson).map { it.toDomain() },
+            )
+        }
+    }
 
     fun observeActiveJobCount(): Flow<Int> = jobDao.observeActiveCount()
+
+    fun resolveShareUri(epub: ExportedEpub): Uri? =
+        exportManager.resolveShareUri(epub.toRecord())
+
+    suspend fun copyExportToDocumentUri(epub: ExportedEpub, destinationUri: Uri): Result<Unit> =
+        exportManager.copyToDocumentUri(epub.toRecord(), destinationUri)
 
     fun parseExportedFiles(outputFilesJson: String): List<ExportedEpubRecord> {
         if (outputFilesJson.isBlank() || outputFilesJson == "[]") return emptyList()

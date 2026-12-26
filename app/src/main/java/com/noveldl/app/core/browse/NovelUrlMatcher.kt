@@ -1,11 +1,11 @@
 package com.noveldl.app.core.browse
 
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class MatchedNovelUrl(
-    val plugin: InstalledPluginEntity,
+    val plugin: InstalledPlugin,
     val novelPath: String,
     val normalizedUrl: String,
     val score: Int,
@@ -48,7 +48,7 @@ object NovelUrlMatcher {
      */
     fun matchInstalledPlugins(
         rawUrl: String,
-        installedPlugins: List<InstalledPluginEntity>,
+        installedPlugins: List<InstalledPlugin>,
     ): List<MatchedNovelUrl> {
         val targetUrl = normalizeInputUrl(rawUrl) ?: return emptyList()
         val targetHost = stripWww(targetUrl.host)

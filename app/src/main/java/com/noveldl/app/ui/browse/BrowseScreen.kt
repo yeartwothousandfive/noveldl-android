@@ -63,7 +63,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.noveldl.app.core.browse.GlobalSearchPluginOutcome
 import com.noveldl.app.core.browse.MatchedNovelUrl
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.NovelItem
 import com.noveldl.app.ui.components.NovelGridCard
 import com.noveldl.app.ui.components.PluginSourceIcon
@@ -480,7 +480,7 @@ private fun EmptySourcesCard(
 
 @Composable
 private fun InstalledSourceCard(
-    plugin: InstalledPluginEntity,
+    plugin: InstalledPlugin,
     onClick: () -> Unit,
     onOpenWebView: () -> Unit,
 ) {

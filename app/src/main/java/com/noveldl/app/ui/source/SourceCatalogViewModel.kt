@@ -5,12 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.noveldl.app.core.browse.NovelUrlMatcher
 import com.noveldl.app.core.browse.PluginBrowseService
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.common.AppError
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.NovelItem
 import com.noveldl.app.core.plugin.model.PluginFilterCodec
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginFilterValue
-import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +28,7 @@ enum class SourceBrowseMode(val label: String) {
 
 data class SourceCatalogUiState(
     val pluginId: String = "",
-    val plugin: InstalledPluginEntity? = null,
+    val plugin: InstalledPlugin? = null,
     val mode: SourceBrowseMode = SourceBrowseMode.POPULAR,
     val searchQuery: String = "",
     val activeSearchQuery: String = "",
@@ -323,16 +323,19 @@ class SourceCatalogViewModel @Inject constructor(
                     )
                 }
             }.onFailure { err ->
-                val runtimeErr = err as? PluginRuntimeException
-                val isCf = runtimeErr?.isCloudflareChallenge == true
-                val cfUrl = runtimeErr?.url?.takeIf { it.isNotBlank() } ?: plugin.site
+                val appError = AppError.fromThrowable(
+                    error = err,
+                    fallbackMessage = "Failed to load catalog.",
+                    fallbackChallengeUrl = plugin.site,
+                )
+                val isCf = appError.isCloudflareChallenge
                 _uiState.update { current ->
                     current.copy(
                         isLoading = false,
                         isLoadingMore = false,
-                        errorMessage = err.message ?: "Failed to load catalog.",
+                        errorMessage = appError.message,
                         isCloudflareError = isCf,
-                        challengeUrl = if (isCf) cfUrl else null,
+                        challengeUrl = if (isCf) appError.challengeUrlOr(plugin.site) else null,
                     )
                 }
             }

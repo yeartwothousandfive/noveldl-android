@@ -1,15 +1,17 @@
 package com.noveldl.app.core.browse
 
+import com.noveldl.app.core.common.AppError
 import com.noveldl.app.core.database.dao.InstalledPluginDao
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.plugin.model.ChapterItem
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.NovelItem
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
 import com.noveldl.app.core.plugin.model.SourceNovel
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
+import com.noveldl.app.core.plugin.repository.toDomain
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -19,13 +21,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
 
 data class LoadedNovelDetail(
-    val plugin: InstalledPluginEntity,
+    val plugin: InstalledPlugin,
     val novel: SourceNovel,
     val resolvedUrl: String,
     val hasParsePage: Boolean,
@@ -42,11 +45,12 @@ sealed interface GlobalSearchPluginOutcome {
         val message: String,
         val isCloudflareChallenge: Boolean,
         val challengeUrl: String,
+        val error: AppError? = null,
     ) : GlobalSearchPluginOutcome
 }
 
 data class GlobalSearchPluginUpdate(
-    val plugin: InstalledPluginEntity,
+    val plugin: InstalledPlugin,
     val outcome: GlobalSearchPluginOutcome,
 )
 
@@ -61,11 +65,11 @@ open class PluginBrowseService @Inject constructor(
     private val jsRuntime: LnReaderJsRuntime,
     private val logger: AppLogger,
 ) {
-    open fun observeInstalledPlugins(): Flow<List<InstalledPluginEntity>> =
-        installedPluginDao.observeAll()
+    open fun observeInstalledPlugins(): Flow<List<InstalledPlugin>> =
+        installedPluginDao.observeAll().map { list -> list.map { it.toDomain() } }
 
-    open suspend fun getInstalledPlugin(pluginId: String): InstalledPluginEntity? =
-        installedPluginDao.getById(pluginId)
+    open suspend fun getInstalledPlugin(pluginId: String): InstalledPlugin? =
+        installedPluginDao.getById(pluginId)?.toDomain()
 
     open suspend fun fetchPluginFilters(
         pluginId: String,
@@ -159,7 +163,7 @@ open class PluginBrowseService @Inject constructor(
      * as each source starts and completes.
      */
     open fun searchAcrossPlugins(
-        plugins: List<InstalledPluginEntity>,
+        plugins: List<InstalledPlugin>,
         query: String,
     ): Flow<GlobalSearchPluginUpdate> = channelFlow {
         val trimmed = query.trim()
@@ -178,12 +182,16 @@ open class PluginBrowseService @Inject constructor(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
-                            val runtimeErr = e as? PluginRuntimeException
+                            val appError = AppError.fromThrowable(
+                                error = e,
+                                fallbackMessage = "Search failed",
+                                fallbackChallengeUrl = plugin.site,
+                            )
                             GlobalSearchPluginOutcome.Error(
-                                message = e.message ?: "Search failed",
-                                isCloudflareChallenge = runtimeErr?.isCloudflareChallenge == true,
-                                challengeUrl = runtimeErr?.url?.takeIf { it.isNotBlank() }
-                                    ?: plugin.site,
+                                message = appError.message,
+                                isCloudflareChallenge = appError.isCloudflareChallenge,
+                                challengeUrl = appError.challengeUrlOr(plugin.site),
+                                error = appError,
                             )
                         }
                     }
@@ -215,7 +223,7 @@ open class PluginBrowseService @Inject constructor(
             )
 
             LoadedNovelDetail(
-                plugin = plugin,
+                plugin = plugin.toDomain(),
                 novel = normalizedNovel,
                 resolvedUrl = resolvedUrl,
                 hasParsePage = session.metadata.hasParsePage,
@@ -263,7 +271,7 @@ open class PluginBrowseService @Inject constructor(
                     .orEmpty()
                 logger.e("Browse", "Plugin browse error [$operation]: ${e.message}$jsStackSuffix", e)
             }
-            Result.failure(e)
+            Result.failure(AppError.fromThrowable(e))
         }
 
     private fun normalizeNovelItem(item: NovelItem, site: String): NovelItem =

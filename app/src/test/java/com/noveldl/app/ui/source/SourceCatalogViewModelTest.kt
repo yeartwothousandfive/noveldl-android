@@ -2,6 +2,7 @@ package com.noveldl.app.ui.source
 
 import androidx.lifecycle.SavedStateHandle
 import com.noveldl.app.core.browse.PluginBrowseService
+import com.noveldl.app.core.common.AppError
 import com.noveldl.app.core.database.dao.AvailablePluginDao
 import com.noveldl.app.core.database.dao.InstalledPluginDao
 import com.noveldl.app.core.database.dao.PluginRepositoryDao
@@ -10,6 +11,9 @@ import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.StaticUserAgentProvider
+import com.noveldl.app.core.plugin.model.InstalledPlugin
+import com.noveldl.app.core.plugin.model.NovelItem
+import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
 import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
@@ -30,6 +34,7 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -130,5 +135,72 @@ class SourceCatalogViewModelTest {
         advanceUntilIdle()
 
         assertEquals("demo", vm.uiState.value.pluginId)
+    }
+
+    @Test
+    fun cloudflareAppErrorSetsCloudflareUiState() = runTest(mainDispatcherRule.dispatcher) {
+        val dao = FakeInstalledPluginDao()
+        val kpg = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }
+        val pair = kpg.generateKeyPair()
+        val keyStore = InMemoryPluginKeyValueStore()
+        val client = OkHttpClient.Builder().build()
+        val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
+        val runtime = LnReaderJsRuntime(
+            okHttpClient = client,
+            userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
+            keyValueStore = keyStore,
+            json = json,
+            pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
+            dispatcher = Dispatchers.IO,
+        )
+        val logger = AppLogger(TestContext(tempFolder.newFolder("logs-cf-${System.nanoTime()}")))
+        val repoManager = PluginRepositoryManager(
+            repositoryDao = FakePluginRepositoryDao(),
+            availablePluginDao = FakeAvailablePluginDao(),
+            installedPluginDao = dao,
+            okHttpClient = client,
+            scriptStorage = PluginScriptStorage(tempFolder.newFolder("scripts-cf-${System.nanoTime()}")),
+            keyValueStore = keyStore,
+            jsRuntime = runtime,
+            json = json,
+            logger = logger,
+        )
+        val cloudflareService = object : PluginBrowseService(dao, repoManager, runtime, logger) {
+            override suspend fun getInstalledPlugin(pluginId: String): InstalledPlugin = InstalledPlugin(
+                id = pluginId,
+                name = "Demo",
+                site = "https://example.test",
+                lang = "en",
+                version = "1.0.0",
+                iconUrl = "",
+            )
+
+            override suspend fun fetchPopularNovelsWithFilters(
+                pluginId: String,
+                pageNo: Int,
+                showLatest: Boolean,
+                filtersJson: String?,
+                onFiltersLoaded: (List<PluginFilterDefinition>) -> Unit,
+            ): Result<List<NovelItem>> = Result.failure(
+                AppError.Cloudflare(
+                    challengeUrl = "https://example.test/challenge",
+                    message = "Cloudflare verification needed",
+                ),
+            )
+        }
+
+        val vm = SourceCatalogViewModel(
+            savedStateHandle = SavedStateHandle(mapOf("pluginId" to "demo")),
+            browseService = cloudflareService,
+        )
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertFalse(state.isLoading)
+        assertTrue(state.isCloudflareError)
+        assertEquals("https://example.test/challenge", state.challengeUrl)
+        assertEquals("Cloudflare verification needed", state.errorMessage)
     }
 }

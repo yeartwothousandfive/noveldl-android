@@ -6,12 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.noveldl.app.core.browse.ChapterRangeSelector
 import com.noveldl.app.core.browse.NovelUrlMatcher
 import com.noveldl.app.core.browse.PluginBrowseService
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.common.AppError
 import com.noveldl.app.core.download.DownloadQueueManager
 import com.noveldl.app.core.download.EnqueueChapterSelection
 import com.noveldl.app.core.download.EnqueueDownloadRequest
 import com.noveldl.app.core.plugin.model.ChapterItem
-import com.noveldl.app.core.plugin.model.PluginRuntimeException
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.SourceNovel
 import com.noveldl.app.core.preferences.AppPreferences
 import com.noveldl.app.core.preferences.UserSettings
@@ -34,7 +34,7 @@ data class IndexedChapter(
 data class NovelDetailUiState(
     val pluginId: String = "",
     val novelPath: String = "",
-    val plugin: InstalledPluginEntity? = null,
+    val plugin: InstalledPlugin? = null,
     val title: String = "",
     val coverUrl: String? = null,
     val resolvedUrl: String = "",
@@ -71,7 +71,7 @@ data class NovelDetailUiState(
 private data class NovelDetailStateInternal(
     val pluginId: String = "",
     val novelPath: String = "",
-    val plugin: InstalledPluginEntity? = null,
+    val plugin: InstalledPlugin? = null,
     val initialName: String = "",
     val initialCover: String? = null,
     val resolvedUrl: String = "",
@@ -283,15 +283,18 @@ class NovelDetailViewModel @Inject constructor(
                     loadRemainingChapterPages(startPage, totalPages)
                 }
             }.onFailure { err ->
-                val runtimeErr = err as? PluginRuntimeException
-                val isCf = runtimeErr?.isCloudflareChallenge == true
-                val cfUrl = runtimeErr?.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+                val appError = AppError.fromThrowable(
+                    error = err,
+                    fallbackMessage = "Failed to load novel details.",
+                    fallbackChallengeUrl = fallbackUrl,
+                )
+                val isCf = appError.isCloudflareChallenge
                 internal.update {
                     it.copy(
                         isLoading = false,
-                        errorMessage = err.message ?: "Failed to load novel details.",
+                        errorMessage = appError.message,
                         isCloudflareError = isCf,
-                        challengeUrl = if (isCf) cfUrl else null,
+                        challengeUrl = if (isCf) appError.challengeUrlOr(fallbackUrl) else null,
                     )
                 }
             }
@@ -348,15 +351,18 @@ class NovelDetailViewModel @Inject constructor(
             result.onSuccess {
                 internal.update { it.copy(isLoadingChapterPages = false) }
             }.onFailure { err ->
-                val runtimeErr = err as? PluginRuntimeException
-                val isCf = runtimeErr?.isCloudflareChallenge == true
-                val cfUrl = runtimeErr?.url?.takeIf { it.isNotBlank() } ?: internal.value.resolvedUrl
+                val appError = AppError.fromThrowable(
+                    error = err,
+                    fallbackMessage = "Failed while loading chapter pages.",
+                    fallbackChallengeUrl = internal.value.resolvedUrl,
+                )
+                val isCf = appError.isCloudflareChallenge
                 internal.update {
                     it.copy(
                         isLoadingChapterPages = false,
-                        chapterPagesError = err.message ?: "Failed while loading chapter pages.",
+                        chapterPagesError = appError.message,
                         isChapterPagesCloudflare = isCf,
-                        chapterPagesChallengeUrl = if (isCf) cfUrl else null,
+                        chapterPagesChallengeUrl = if (isCf) appError.challengeUrlOr(internal.value.resolvedUrl) else null,
                     )
                 }
             }

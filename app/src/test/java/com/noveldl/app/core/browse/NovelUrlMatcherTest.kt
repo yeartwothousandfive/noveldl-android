@@ -1,6 +1,6 @@
 package com.noveldl.app.core.browse
 
-import com.noveldl.app.core.database.entity.InstalledPluginEntity
+import com.noveldl.app.core.plugin.model.InstalledPlugin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -13,14 +13,13 @@ class NovelUrlMatcherTest {
         id: String,
         name: String,
         site: String,
-    ) = InstalledPluginEntity(
+    ) = InstalledPlugin(
         id = id,
         name = name,
         site = site,
         lang = "English",
         version = "1.0.0",
         iconUrl = "",
-        scriptPath = "/tmp/$id.js",
         installedAt = 1L,
         updatedAt = 1L,
     )
