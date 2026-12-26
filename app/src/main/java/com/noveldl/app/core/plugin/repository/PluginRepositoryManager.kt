@@ -194,13 +194,10 @@ open class PluginRepositoryManager @Inject constructor(
 
     suspend fun installPlugin(plugin: AvailablePlugin): Result<InstalledPlugin> =
         runCatching {
-            val signature = plugin.signature?.takeIf { it.isNotBlank() }
-                ?: throw IllegalArgumentException("Plugin script is not signed by a trusted publisher")
             val scriptCode = downloadText(plugin.url, PluginScriptStorage.MAX_SCRIPT_BYTES)
             val metadata = jsRuntime.inspectPlugin(
                 plugin.pluginId,
                 scriptCode,
-                signature = signature,
             )
 
             val savedFile = withContext(Dispatchers.IO) {
@@ -257,14 +254,7 @@ open class PluginRepositoryManager @Inject constructor(
             .trim()
             .ifEmpty { "local-plugin-${System.currentTimeMillis()}" }
 
-        // Local imports are an explicit user action — escape hatch for locally developed
-        // plugins: signature verification is skipped here and skipped only here. Everything
-        // installed from a repository must carry a valid publisher signature.
-        logger.w(
-            "Plugins",
-            "Importing unsigned local plugin '$fileName' — signature verification skipped.",
-        )
-        val metadata = jsRuntime.inspectPlugin(fallbackId, rawScript, allowUnsigned = true)
+        val metadata = jsRuntime.inspectPlugin(fallbackId, rawScript)
         val pluginId = metadata.id.trim().ifEmpty { fallbackId }
         val pluginName = metadata.name.trim().ifEmpty { pluginId }
         val pluginSite = metadata.site.trim()
@@ -324,7 +314,7 @@ open class PluginRepositoryManager @Inject constructor(
     /**
      * Exports all configured plugin repositories and installed plugin metadata as a versioned
      * JSON backup payload. Plugin JavaScript source contents are intentionally omitted so
-     * restored entries are re-downloaded and signature-verified from their repositories.
+     * restored entries are re-downloaded cleanly from their repositories.
      */
     suspend fun exportPlugins(): Result<String> = runCatching {
         val repos = repositoryDao.observeAll().first()

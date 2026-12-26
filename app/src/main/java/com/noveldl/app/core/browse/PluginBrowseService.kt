@@ -80,7 +80,7 @@ open class PluginBrowseService @Inject constructor(
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        jsRuntime.getPluginFilters(pluginId = pluginId, scriptCode = script, signature = plugin.signature)
+        jsRuntime.getPluginFilters(pluginId = pluginId, scriptCode = script)
     }
 
     open suspend fun fetchPopularNovels(
@@ -126,7 +126,7 @@ open class PluginBrowseService @Inject constructor(
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
+        jsRuntime.withCachedSession(pluginId, script) { session ->
             if (onFiltersLoaded != null) {
                 runCatching { session.getFilters() }.getOrNull()?.let(onFiltersLoaded)
             }
@@ -158,7 +158,7 @@ open class PluginBrowseService @Inject constructor(
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
+        jsRuntime.withCachedSession(pluginId, script) { session ->
             val raw = session.searchNovelsPage(
                 searchTerm = trimmed,
                 pageNo = pageNo,
@@ -218,7 +218,7 @@ open class PluginBrowseService @Inject constructor(
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
 
-        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
+        jsRuntime.withCachedSession(pluginId, script) { session ->
             val rawNovel = session.parseNovel(novelPath)
             val resolvedUrl = runCatching {
                 session.resolveUrl(novelPath, isNovel = true)
@@ -255,7 +255,7 @@ open class PluginBrowseService @Inject constructor(
         val plugin = installedPluginDao.getById(pluginId)
             ?: throw IllegalStateException("Plugin '$pluginId' is not installed.")
         val script = repositoryManager.readInstalledPluginScript(pluginId).getOrThrow()
-        jsRuntime.withCachedSession(pluginId, script, signature = plugin.signature) { session ->
+        jsRuntime.withCachedSession(pluginId, script) { session ->
             for (page in startPage..totalPages) {
                 currentCoroutineContext().ensureActive()
                 val sourcePage = session.parsePage(novelPath, page.toString())

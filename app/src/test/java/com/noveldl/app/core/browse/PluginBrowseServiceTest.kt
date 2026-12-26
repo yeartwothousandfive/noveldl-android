@@ -13,14 +13,9 @@ import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.testing.TestContext
-import java.security.KeyPairGenerator
-import java.security.Signature
-import java.security.spec.ECGenParameterSpec
-import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,7 +46,6 @@ class PluginBrowseServiceTest {
     private lateinit var installedDao: FakeInstalledPluginDao
     private lateinit var service: PluginBrowseService
     private lateinit var scriptStorage: PluginScriptStorage
-    private lateinit var testPrivateKey: java.security.PrivateKey
     private lateinit var runtime: LnReaderJsRuntime
 
     private val json = Json {
@@ -105,11 +99,6 @@ class PluginBrowseServiceTest {
         installedDao = FakeInstalledPluginDao()
         scriptStorage = PluginScriptStorage(tempFolder.newFolder("scripts"))
 
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"))
-        val pair = kpg.generateKeyPair()
-        testPrivateKey = pair.private
-
         val keyStore = InMemoryPluginKeyValueStore()
         val client = OkHttpClient.Builder().build()
         runtime = LnReaderJsRuntime(
@@ -117,7 +106,6 @@ class PluginBrowseServiceTest {
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = keyStore,
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
             allowPrivateNetworkHosts = true,
         )
@@ -146,19 +134,10 @@ class PluginBrowseServiceTest {
         server.shutdown()
     }
 
-    private fun sign(scriptCode: String): String {
-        val sig = Signature.getInstance("SHA256withECDSA").apply {
-            initSign(testPrivateKey)
-            update(scriptCode.toByteArray(Charsets.UTF_8))
-        }
-        return Base64.getEncoder().encodeToString(sig.sign())
-    }
-
     private fun installedPlugin(
         id: String = "demo-plugin",
         site: String = server.url("/").toString().trimEnd('/'),
         scriptPath: String = "plugins/demo.js",
-        signature: String? = null,
     ): InstalledPluginEntity = InstalledPluginEntity(
         id = id,
         name = "Demo Plugin",
@@ -167,7 +146,6 @@ class PluginBrowseServiceTest {
         version = "1.0.0",
         iconUrl = "",
         scriptPath = scriptPath,
-        signature = signature,
         installedAt = 1L,
         updatedAt = 1L,
     )
@@ -230,7 +208,7 @@ class PluginBrowseServiceTest {
         val site = server.url("").toString().trimEnd('/')
         val script = demoScript(site)
         val scriptPath = scriptStorage.saveScript(id, script).absolutePath
-        val plugin = installedPlugin(id = id, site = site, scriptPath = scriptPath, signature = sign(script))
+        val plugin = installedPlugin(id = id, site = site, scriptPath = scriptPath)
         installedDao.upsert(plugin)
         return plugin
     }
@@ -355,7 +333,6 @@ class PluginBrowseServiceTest {
                 id = "paginated-plugin",
                 site = site,
                 scriptPath = scriptPath,
-                signature = sign(paginatedScript),
             ),
         )
 

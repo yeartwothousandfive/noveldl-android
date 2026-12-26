@@ -8,9 +8,7 @@ import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.StaticUserAgentProvider
-import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.testing.TestContext
@@ -30,8 +28,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
-import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -78,10 +74,6 @@ class PluginSessionCacheTest {
             }
         },
     ): Triple<LnReaderJsRuntime, AtomicInteger, CopyOnWriteArrayList<TrackingFakeHost>> {
-        val kpg = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }
-        val pair = kpg.generateKeyPair()
         val createdCount = AtomicInteger(0)
         val hosts = CopyOnWriteArrayList<TrackingFakeHost>()
         val runtime = LnReaderJsRuntime(
@@ -89,7 +81,6 @@ class PluginSessionCacheTest {
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = InMemoryPluginKeyValueStore(),
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
             hostFactory = JsRuntimeHostFactory {
                 val id = createdCount.incrementAndGet()
@@ -104,10 +95,10 @@ class PluginSessionCacheTest {
     fun withCachedSessionReusesWarmHostAcrossCalls() = runBlocking {
         val (runtime, createdCount, hosts) = createRuntime()
 
-        val first = runtime.withCachedSession("demo", "script-v1", allowUnsigned = true) { session ->
+        val first = runtime.withCachedSession("demo", "script-v1") { session ->
             session.resolveUrl("/a")
         }
-        val second = runtime.withCachedSession("demo", "script-v1", allowUnsigned = true) { session ->
+        val second = runtime.withCachedSession("demo", "script-v1") { session ->
             session.resolveUrl("/b")
         }
 
@@ -126,14 +117,14 @@ class PluginSessionCacheTest {
     fun invalidateSessionClosesOldHostAndRecreatesOnNextCall() = runBlocking {
         val (runtime, createdCount, hosts) = createRuntime()
 
-        runtime.withCachedSession("demo", "script-v1", allowUnsigned = true) { it.resolveUrl("/a") }
+        runtime.withCachedSession("demo", "script-v1") { it.resolveUrl("/a") }
         assertEquals(1, createdCount.get())
 
         runtime.invalidateSession("demo")
         assertTrue(hosts[0].isClosed)
         assertEquals(0, runtime.cachedSessionCount())
 
-        runtime.withCachedSession("demo", "script-v1", allowUnsigned = true) { it.resolveUrl("/b") }
+        runtime.withCachedSession("demo", "script-v1") { it.resolveUrl("/b") }
         assertEquals(2, createdCount.get())
         assertFalse(hosts[1].isClosed)
         runtime.closeCachedSessions()
@@ -143,11 +134,11 @@ class PluginSessionCacheTest {
     fun lruEvictionBoundsCachedSessionsAndClosesEvictedHost() = runBlocking {
         val (runtime, createdCount, hosts) = createRuntime(maxCachedSessions = 2)
 
-        runtime.withCachedSession("p1", "s1", allowUnsigned = true) { it.resolveUrl("/1") }
-        runtime.withCachedSession("p2", "s2", allowUnsigned = true) { it.resolveUrl("/2") }
+        runtime.withCachedSession("p1", "s1") { it.resolveUrl("/1") }
+        runtime.withCachedSession("p2", "s2") { it.resolveUrl("/2") }
         // Touch p1 so p2 becomes least-recently-used.
-        runtime.withCachedSession("p1", "s1", allowUnsigned = true) { it.resolveUrl("/1b") }
-        runtime.withCachedSession("p3", "s3", allowUnsigned = true) { it.resolveUrl("/3") }
+        runtime.withCachedSession("p1", "s1") { it.resolveUrl("/1b") }
+        runtime.withCachedSession("p3", "s3") { it.resolveUrl("/3") }
 
         assertEquals(3, createdCount.get())
         assertEquals(2, runtime.cachedSessionCount())
@@ -172,7 +163,7 @@ class PluginSessionCacheTest {
         }
 
         val activeJob = async {
-            runtime.withCachedSession("demo", "s1", allowUnsigned = true) { it.resolveUrl("/slow") }
+            runtime.withCachedSession("demo", "s1") { it.resolveUrl("/slow") }
         }
         entered.await()
 
@@ -189,11 +180,11 @@ class PluginSessionCacheTest {
     fun concurrentCallsShareCachedSessionSafely() = runBlocking {
         val (runtime, createdCount, hosts) = createRuntime()
         // Warm cache first.
-        runtime.withCachedSession("demo", "s1", allowUnsigned = true) { it.resolveUrl("/warm") }
+        runtime.withCachedSession("demo", "s1") { it.resolveUrl("/warm") }
 
         val results = (1..8).map { i ->
             async(Dispatchers.Default) {
-                runtime.withCachedSession("demo", "s1", allowUnsigned = true) { session ->
+                runtime.withCachedSession("demo", "s1") { session ->
                     session.resolveUrl("/item/$i")
                 }
             }
@@ -203,24 +194,6 @@ class PluginSessionCacheTest {
         assertTrue(results.all { it == "https://example.test/resolved" })
         assertEquals(1, createdCount.get())
         assertFalse(hosts.single().isClosed)
-        runtime.closeCachedSessions()
-    }
-
-    @Test
-    fun cachedSessionRejectsUnsignedCallWhenAllowUnsignedIsFalse() = runBlocking {
-        val (runtime, _, _) = createRuntime()
-        runtime.withCachedSession("demo", "s1", allowUnsigned = true) { it.resolveUrl("/ok") }
-
-        var rejected: Throwable? = null
-        try {
-            runtime.withCachedSession("demo", "s1", signature = null, allowUnsigned = false) {
-                it.resolveUrl("/blocked")
-            }
-        } catch (e: PluginRuntimeException) {
-            rejected = e
-        }
-
-        assertTrue("Expected PluginRuntimeException for missing signature", rejected is PluginRuntimeException)
         runtime.closeCachedSessions()
     }
 
@@ -298,7 +271,7 @@ class PluginSessionCacheTest {
         assertEquals(firstRead, cachedRead)
 
         // Warm a session, then uninstall -> both script cache and runtime session are evicted.
-        runtime.withCachedSession("demo", firstRead, allowUnsigned = true) { it.resolveUrl("/x") }
+        runtime.withCachedSession("demo", firstRead) { it.resolveUrl("/x") }
         assertFalse(hosts.single().isClosed)
 
         manager.uninstallPlugin("demo")

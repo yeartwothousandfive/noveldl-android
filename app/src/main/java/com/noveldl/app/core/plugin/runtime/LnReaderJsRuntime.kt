@@ -11,7 +11,6 @@ import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
 import com.noveldl.app.core.plugin.model.SourceNovel
 import com.noveldl.app.core.plugin.model.SourcePage
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.PluginKeyValueStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -62,8 +61,6 @@ private data class RawCatalogPage(
 
 private class CachedSessionEntry(
     val scriptCode: String,
-    val signature: String?,
-    val allowUnsigned: Boolean,
     val session: PluginSession,
     var activeUsers: Int = 0,
     var evicted: Boolean = false,
@@ -79,7 +76,6 @@ class LnReaderJsRuntime(
     private val userAgentProvider: UserAgentProvider,
     private val keyValueStore: PluginKeyValueStore,
     private val json: Json,
-    private val pluginSignatureVerifier: PluginSignatureVerifier,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val context: Context? = null,
     private val hostFactory: JsRuntimeHostFactory = QuickJsHostFactory,
@@ -96,14 +92,12 @@ class LnReaderJsRuntime(
         userAgentProvider: UserAgentProvider,
         keyValueStore: PluginKeyValueStore,
         json: Json,
-        pluginSignatureVerifier: PluginSignatureVerifier,
         hostFactory: JsRuntimeHostFactory,
     ) : this(
         okHttpClient = okHttpClient,
         userAgentProvider = userAgentProvider,
         keyValueStore = keyValueStore,
         json = json,
-        pluginSignatureVerifier = pluginSignatureVerifier,
         dispatcher = Dispatchers.IO,
         context = context,
         hostFactory = hostFactory,
@@ -114,31 +108,13 @@ class LnReaderJsRuntime(
     /**
      * Opens a reusable sandboxed QuickJS session with [scriptCode] already loaded.
      * Callers should close the session via `use { ... }` when done (ideal for batch chapter fetches).
-     *
-     * Unless [allowUnsigned] is true (explicit local plugin imports only), [scriptCode] must be
-     * accompanied by a valid [signature] verified against the embedded publisher key before the
-     * script is evaluated. Unsigned or tampered scripts are rejected before any QuickJS work.
      */
     suspend fun openSession(
         pluginId: String,
         scriptCode: String,
-        signature: String? = null,
-        allowUnsigned: Boolean = false,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     ): PluginSession = withContext(dispatcher) {
         withTimeout(timeoutMs) {
-            // --- Signature verification gate ---
-            // Reject unsigned/tampered scripts before any QuickJS session is created and
-            // therefore before __loadPlugin is evaluated.
-            if (!allowUnsigned) {
-                if (signature.isNullOrBlank()) {
-                    throw PluginRuntimeException(PluginSignatureVerifier.REJECTION_MESSAGE)
-                }
-                if (!pluginSignatureVerifier.verify(scriptCode, signature!!)) {
-                    throw PluginRuntimeException(PluginSignatureVerifier.REJECTION_MESSAGE)
-                }
-            }
-
             val jsHost = hostFactory.create(jobDispatcher = dispatcher)
             var domBridgeForCleanup: JsoupDomBridge? = null
             try {
@@ -204,27 +180,20 @@ class LnReaderJsRuntime(
 
     /**
      * Executes [block] against a warm, LRU-cached [PluginSession] for [pluginId], creating
-     * one on cache miss or script/signature change. Concurrent callers on the same plugin
+     * one on cache miss or script change. Concurrent callers on the same plugin
      * share the warm VM safely via [PluginSession]'s internal mutex; evicted or invalidated
      * sessions are closed once all in-flight callers finish.
      */
     suspend fun <T> withCachedSession(
         pluginId: String,
         scriptCode: String,
-        signature: String? = null,
-        allowUnsigned: Boolean = false,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         block: suspend (PluginSession) -> T,
     ): T {
-        if (!allowUnsigned && signature.isNullOrBlank()) {
-            throw PluginRuntimeException(PluginSignatureVerifier.REJECTION_MESSAGE)
-        }
         if (maxCachedSessions <= 0) {
             return openSession(
                 pluginId = pluginId,
                 scriptCode = scriptCode,
-                signature = signature,
-                allowUnsigned = allowUnsigned,
                 timeoutMs = timeoutMs,
             ).use { block(it) }
         }
@@ -232,8 +201,6 @@ class LnReaderJsRuntime(
         val entry = acquireCachedSession(
             pluginId = pluginId,
             scriptCode = scriptCode,
-            signature = signature,
-            allowUnsigned = allowUnsigned,
             timeoutMs = timeoutMs,
         )
         return try {
@@ -278,8 +245,6 @@ class LnReaderJsRuntime(
     private suspend fun acquireCachedSession(
         pluginId: String,
         scriptCode: String,
-        signature: String?,
-        allowUnsigned: Boolean,
         timeoutMs: Long,
     ): CachedSessionEntry {
         val toCloseOnReplace = mutableListOf<PluginSession>()
@@ -287,9 +252,7 @@ class LnReaderJsRuntime(
             val current = sessionCache[pluginId]
             if (current != null &&
                 !current.session.isClosed &&
-                current.scriptCode == scriptCode &&
-                current.signature == signature &&
-                (!current.allowUnsigned || allowUnsigned)
+                current.scriptCode == scriptCode
             ) {
                 current.activeUsers++
                 return@withLock current
@@ -311,8 +274,6 @@ class LnReaderJsRuntime(
         val createdSession = openSession(
             pluginId = pluginId,
             scriptCode = scriptCode,
-            signature = signature,
-            allowUnsigned = allowUnsigned,
             timeoutMs = timeoutMs,
         )
         val toCloseAfterInsert = mutableListOf<PluginSession>()
@@ -320,9 +281,7 @@ class LnReaderJsRuntime(
             val raced = sessionCache[pluginId]
             if (raced != null &&
                 !raced.session.isClosed &&
-                raced.scriptCode == scriptCode &&
-                raced.signature == signature &&
-                (!raced.allowUnsigned || allowUnsigned)
+                raced.scriptCode == scriptCode
             ) {
                 raced.activeUsers++
                 toCloseAfterInsert += createdSession
@@ -336,8 +295,6 @@ class LnReaderJsRuntime(
             }
             val newEntry = CachedSessionEntry(
                 scriptCode = scriptCode,
-                signature = signature,
-                allowUnsigned = allowUnsigned,
                 session = createdSession,
                 activeUsers = 1,
             )
@@ -383,13 +340,9 @@ class LnReaderJsRuntime(
     suspend fun inspectPlugin(
         pluginId: String,
         scriptCode: String,
-        signature: String? = null,
-        allowUnsigned: Boolean = false,
     ): PluginMetadata = openSession(
         pluginId,
         scriptCode,
-        signature = signature,
-        allowUnsigned = allowUnsigned,
         timeoutMs = INSPECT_TIMEOUT_MS,
     ).use {
         it.metadata
@@ -398,11 +351,9 @@ class LnReaderJsRuntime(
     suspend fun getPluginFilters(
         pluginId: String,
         scriptCode: String,
-        signature: String? = null,
     ): List<PluginFilterDefinition> = withCachedSession(
         pluginId = pluginId,
         scriptCode = scriptCode,
-        signature = signature,
         timeoutMs = INSPECT_TIMEOUT_MS,
     ) {
         it.getFilters()
@@ -413,8 +364,7 @@ class LnReaderJsRuntime(
         scriptCode: String,
         pageNo: Int = 1,
         options: PopularNovelsOptions = PopularNovelsOptions(),
-        signature: String? = null,
-    ): List<NovelItem> = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
+    ): List<NovelItem> = withCachedSession(pluginId, scriptCode) { session ->
         session.popularNovels(pageNo, options)
     }
 
@@ -423,8 +373,7 @@ class LnReaderJsRuntime(
         scriptCode: String,
         searchTerm: String,
         pageNo: Int = 1,
-        signature: String? = null,
-    ): List<NovelItem> = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
+    ): List<NovelItem> = withCachedSession(pluginId, scriptCode) { session ->
         session.searchNovels(searchTerm, pageNo)
     }
 
@@ -432,8 +381,7 @@ class LnReaderJsRuntime(
         pluginId: String,
         scriptCode: String,
         novelPath: String,
-        signature: String? = null,
-    ): SourceNovel = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
+    ): SourceNovel = withCachedSession(pluginId, scriptCode) { session ->
         session.parseNovel(novelPath)
     }
 
@@ -442,8 +390,7 @@ class LnReaderJsRuntime(
         scriptCode: String,
         novelPath: String,
         page: String,
-        signature: String? = null,
-    ): SourcePage = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
+    ): SourcePage = withCachedSession(pluginId, scriptCode) { session ->
         session.parsePage(novelPath, page)
     }
 
@@ -451,8 +398,7 @@ class LnReaderJsRuntime(
         pluginId: String,
         scriptCode: String,
         chapterPath: String,
-        signature: String? = null,
-    ): String = withCachedSession(pluginId, scriptCode, signature = signature) { session ->
+    ): String = withCachedSession(pluginId, scriptCode) { session ->
         session.parseChapter(chapterPath)
     }
 
@@ -461,11 +407,9 @@ class LnReaderJsRuntime(
         scriptCode: String,
         path: String,
         isNovel: Boolean = true,
-        signature: String? = null,
     ): String = withCachedSession(
         pluginId = pluginId,
         scriptCode = scriptCode,
-        signature = signature,
         timeoutMs = INSPECT_TIMEOUT_MS,
     ) { session ->
         session.resolveUrl(path, isNovel)

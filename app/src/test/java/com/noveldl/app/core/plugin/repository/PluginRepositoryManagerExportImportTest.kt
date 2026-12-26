@@ -8,9 +8,9 @@ import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.StaticUserAgentProvider
+import com.noveldl.app.core.plugin.model.AvailablePlugin
 import com.noveldl.app.core.plugin.model.PluginBackupPayload
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.testing.TestContext
@@ -21,14 +21,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
 
 class PluginRepositoryManagerExportImportTest {
 
@@ -93,9 +93,6 @@ class PluginRepositoryManagerExportImportTest {
         repoDao: FakeRepoDao = FakeRepoDao(),
         installedDao: FakeInstalledDao = FakeInstalledDao(),
     ): PluginRepositoryManager {
-        val keyPair = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }.generateKeyPair()
         val client = OkHttpClient.Builder().build()
         val keyStore = InMemoryPluginKeyValueStore()
         val runtime = LnReaderJsRuntime(
@@ -103,7 +100,6 @@ class PluginRepositoryManagerExportImportTest {
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test/1.0"),
             keyValueStore = keyStore,
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(keyPair.public),
             dispatcher = Dispatchers.IO,
         )
         return PluginRepositoryManager(
@@ -178,5 +174,47 @@ class PluginRepositoryManagerExportImportTest {
         assertTrue(manager.importPlugins("{not valid json").isFailure)
         assertTrue(manager.importPlugins("""{"version": 99, "repositories": []}""").isFailure)
         assertTrue(manager.importPlugins("""{"version": 1, "repositories": [], "installedPlugins": []}""").isFailure)
+    }
+
+    @Test
+    fun installPluginAcceptsUnsignedRepositoryPlugin() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val script = """
+                exports.default = {
+                  id: 'unsigned-repo-plugin',
+                  name: 'Unsigned Repo Plugin',
+                  version: '1.0.0',
+                  site: 'https://chronicle.example.com/',
+                  icon: '',
+                };
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(script))
+
+            val installedDao = FakeInstalledDao()
+            val manager = buildManager(installedDao = installedDao)
+            val available = AvailablePlugin(
+                repoId = 1L,
+                pluginId = "unsigned-repo-plugin",
+                name = "Unsigned Repo Plugin",
+                site = "https://chronicle.example.com/",
+                lang = "English",
+                version = "1.0.0",
+                url = server.url("/plugins/unsigned-repo-plugin.js").toString(),
+                iconUrl = "",
+                signature = null,
+            )
+
+            val installed = manager.installPlugin(available).getOrThrow()
+
+            assertEquals("unsigned-repo-plugin", installed.id)
+            assertEquals("Unsigned Repo Plugin", installed.name)
+            assertFalse(installed.isLocalImport)
+            assertEquals("unsigned-repo-plugin", installedDao.getById("unsigned-repo-plugin")?.id)
+            assertEquals(script, manager.readInstalledPluginScript("unsigned-repo-plugin").getOrThrow())
+        } finally {
+            server.shutdown()
+        }
     }
 }

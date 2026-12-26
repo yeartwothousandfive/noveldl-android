@@ -257,7 +257,6 @@ internal class ChapterDownloadLane(
     suspend fun crawlPendingChapters(
         job: DownloadJobEntity,
         pluginScript: String,
-        pluginSignature: String?,
         pendingChapters: List<DownloadChapterEntity>,
         initialCompleted: Int,
         requestedParts: Int,
@@ -296,7 +295,6 @@ internal class ChapterDownloadLane(
                             partCount = plannedParts.size,
                             job = job,
                             pluginScript = pluginScript,
-                            pluginSignature = pluginSignature,
                             workQueue = workQueue,
                             statusBatchWriter = statusBatchWriter,
                             jobStatusPoller = jobStatusPoller,
@@ -353,7 +351,6 @@ internal class ChapterDownloadLane(
         partCount: Int,
         job: DownloadJobEntity,
         pluginScript: String,
-        pluginSignature: String?,
         workQueue: PartWorkQueue,
         statusBatchWriter: ChapterStatusBatchWriter,
         jobStatusPoller: JobStatusPoller,
@@ -414,7 +411,6 @@ internal class ChapterDownloadLane(
                         val activeSession = session ?: params.jsRuntime.openSession(
                             pluginId = job.pluginId,
                             scriptCode = pluginScript,
-                            signature = pluginSignature,
                         ).also { session = it }
 
                         val rawHtml = activeSession.parseChapter(chapter.chapterPath)

@@ -143,7 +143,6 @@ class NovelDownloadWorker @AssistedInject constructor(
             val crawlOutcome = chapterDownloadLane.crawlPendingChapters(
                 job = initialJob,
                 pluginScript = pluginScript,
-                pluginSignature = plugin.signature,
                 pendingChapters = pendingChapters,
                 initialCompleted = completedCount,
                 requestedParts = clampedParts,

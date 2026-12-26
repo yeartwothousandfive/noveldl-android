@@ -2,10 +2,7 @@ package com.noveldl.app.core.plugin.runtime
 
 import com.noveldl.app.core.network.StaticUserAgentProvider
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
-import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -24,15 +21,11 @@ class JsRuntimeHostAbstractionTest {
     }
 
     private fun createRuntime(fakeHost: FakeJsRuntimeHost): LnReaderJsRuntime {
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"))
-        val keyPair = kpg.generateKeyPair()
         return LnReaderJsRuntime(
             okHttpClient = OkHttpClient.Builder().build(),
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = InMemoryPluginKeyValueStore(),
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(keyPair.public),
             dispatcher = Dispatchers.IO,
             hostFactory = JsRuntimeHostFactory { fakeHost },
         )
@@ -57,7 +50,7 @@ class JsRuntimeHostAbstractionTest {
         )
         val runtime = createRuntime(fakeHost)
 
-        runtime.openSession("fake-plugin", "exports.default = {};", allowUnsigned = true).use { session ->
+        runtime.openSession("fake-plugin", "exports.default = {};").use { session ->
             assertEquals(LnReaderJsRuntime.MEMORY_LIMIT_BYTES, fakeHost.memoryLimit)
             assertEquals(LnReaderJsRuntime.MAX_STACK_SIZE_BYTES, fakeHost.maxStackSize)
             assertEquals(
@@ -91,7 +84,7 @@ class JsRuntimeHostAbstractionTest {
 
         var thrown: PluginRuntimeException? = null
         try {
-            runtime.openSession("err-plugin", "exports.default = {};", allowUnsigned = true).use { session ->
+            runtime.openSession("err-plugin", "exports.default = {};").use { session ->
                 session.parseChapter("/ch/1")
             }
         } catch (e: PluginRuntimeException) {
@@ -113,7 +106,7 @@ class JsRuntimeHostAbstractionTest {
 
         var thrown: PluginRuntimeException? = null
         try {
-            runtime.openSession("broken-plugin", "bad js", allowUnsigned = true)
+            runtime.openSession("broken-plugin", "bad js")
         } catch (e: PluginRuntimeException) {
             thrown = e
         }

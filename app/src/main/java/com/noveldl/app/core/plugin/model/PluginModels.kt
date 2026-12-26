@@ -37,7 +37,7 @@ data class PluginBackupEntry(
 /**
  * Metadata-only backup payload for user plugin repositories and installed plugin entries.
  * Raw JavaScript script bodies are intentionally excluded so restored plugins are fetched
- * and signature-verified from their repositories.
+ * cleanly from their repositories.
  */
 @Serializable
 data class PluginBackupPayload(

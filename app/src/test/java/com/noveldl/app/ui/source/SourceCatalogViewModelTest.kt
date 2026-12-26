@@ -17,13 +17,10 @@ import com.noveldl.app.core.plugin.model.PaginatedNovels
 import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.repository.PluginRepositoryManager
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import com.noveldl.app.core.plugin.storage.PluginScriptStorage
 import com.noveldl.app.testing.MainDispatcherRule
 import com.noveldl.app.testing.TestContext
-import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -81,9 +78,6 @@ class SourceCatalogViewModelTest {
     }
 
     private fun buildService(installedDao: FakeInstalledPluginDao): PluginBrowseService {
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"))
-        val pair = kpg.generateKeyPair()
         val keyStore = InMemoryPluginKeyValueStore()
         val client = OkHttpClient.Builder().build()
         val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
@@ -92,7 +86,6 @@ class SourceCatalogViewModelTest {
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = keyStore,
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
         )
         val logger = AppLogger(TestContext(tempFolder.newFolder("logs-${System.nanoTime()}")))
@@ -141,10 +134,6 @@ class SourceCatalogViewModelTest {
     @Test
     fun cloudflareAppErrorSetsCloudflareUiState() = runTest(mainDispatcherRule.dispatcher) {
         val dao = FakeInstalledPluginDao()
-        val kpg = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }
-        val pair = kpg.generateKeyPair()
         val keyStore = InMemoryPluginKeyValueStore()
         val client = OkHttpClient.Builder().build()
         val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
@@ -153,7 +142,6 @@ class SourceCatalogViewModelTest {
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = keyStore,
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
         )
         val logger = AppLogger(TestContext(tempFolder.newFolder("logs-cf-${System.nanoTime()}")))
@@ -208,10 +196,6 @@ class SourceCatalogViewModelTest {
     @Test
     fun hasMorePagesUsesExplicitPaginationSignalInsteadOfDedupCount() = runTest(mainDispatcherRule.dispatcher) {
         val dao = FakeInstalledPluginDao()
-        val kpg = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }
-        val pair = kpg.generateKeyPair()
         val keyStore = InMemoryPluginKeyValueStore()
         val client = OkHttpClient.Builder().build()
         val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
@@ -220,7 +204,6 @@ class SourceCatalogViewModelTest {
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = keyStore,
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
             dispatcher = Dispatchers.IO,
         )
         val logger = AppLogger(TestContext(tempFolder.newFolder("logs-page-${System.nanoTime()}")))
@@ -324,10 +307,6 @@ class SourceCatalogViewModelTest {
     fun hasMorePagesFallsBackToDuplicateDetectionWhenNoExplicitSignal() =
         runTest(mainDispatcherRule.dispatcher) {
             val dao = FakeInstalledPluginDao()
-            val kpg = KeyPairGenerator.getInstance("EC").apply {
-                initialize(ECGenParameterSpec("secp256r1"))
-            }
-            val pair = kpg.generateKeyPair()
             val keyStore = InMemoryPluginKeyValueStore()
             val client = OkHttpClient.Builder().build()
             val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
@@ -336,7 +315,6 @@ class SourceCatalogViewModelTest {
                 userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
                 keyValueStore = keyStore,
                 json = json,
-                pluginSignatureVerifier = PluginSignatureVerifier(pair.public),
                 dispatcher = Dispatchers.IO,
             )
             val logger = AppLogger(TestContext(tempFolder.newFolder("logs-fb-${System.nanoTime()}")))

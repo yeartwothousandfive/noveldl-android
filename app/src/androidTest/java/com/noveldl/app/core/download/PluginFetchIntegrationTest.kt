@@ -7,7 +7,6 @@ import com.noveldl.app.core.network.InMemoryCookiePersistence
 import com.noveldl.app.core.network.PersistentCookieJar
 import com.noveldl.app.core.network.StaticUserAgentProvider
 import com.noveldl.app.core.plugin.runtime.LnReaderJsRuntime
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -21,8 +20,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.security.KeyPairGenerator
-import java.security.spec.ECGenParameterSpec
 
 @RunWith(AndroidJUnit4::class)
 class PluginFetchIntegrationTest {
@@ -68,16 +65,12 @@ class PluginFetchIntegrationTest {
         val client = OkHttpClient.Builder()
             .cookieJar(cookieJar)
             .build()
-        val keyPair = KeyPairGenerator.getInstance("EC").apply {
-            initialize(ECGenParameterSpec("secp256r1"))
-        }.generateKeyPair()
 
         val runtime = LnReaderJsRuntime(
             okHttpClient = client,
             userAgentProvider = StaticUserAgentProvider("NovelDL-AndroidTest/1.0"),
             keyValueStore = InMemoryPluginKeyValueStore(),
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(keyPair.public),
             dispatcher = Dispatchers.IO,
             context = context,
             allowPrivateNetworkHosts = true,
@@ -102,7 +95,6 @@ class PluginFetchIntegrationTest {
         runtime.openSession(
             pluginId = "integration-fetch",
             scriptCode = pluginScript,
-            allowUnsigned = true,
         ).use { session ->
             val firstHtml = session.parseChapter("ch/1")
             assertTrue(firstHtml.contains("Chapter One"))

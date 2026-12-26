@@ -128,10 +128,10 @@ Throw errors via `@libs/pluginError` (`createPluginError`, `httpError`, `checkRe
 - HTTP `429` (`PluginError.RateLimited`) triggers adaptive multi-lane cooldown in the download worker.
 - All thrown errors are captured as `PluginRuntimeException` internally (carrying `code`, `httpStatus`, `url`, and `jsStack`) and converted to `AppError` at service boundaries. Plugin JS stacks are automatically redacted from exported diagnostic logs.
 
-## 5. Sandbox Limits & Signatures
+## 5. Sandbox Limits
 
 - QuickJS sessions enforce a per-VM memory cap (`MEMORY_LIMIT_BYTES`) and stack limit (`MAX_STACK_SIZE_BYTES`), with per-operation timeouts.
-- Repository-installed plugins must carry a valid ECDSA-P256 publisher `signature` in `plugins.min.json` verified by `PluginSignatureVerifier` prior to script evaluation. Local `.js` imports explicitly skip signature verification with a warning log.
+- Plugin scripts run in the sandboxed QuickJS runtime with `SsrfGuard` private/reserved IP blocking and domain-partitioned cookies; community LNReader manifests do not require publisher signatures.
 
 ## 6. Minimal Example Plugin (Fictional Source)
 

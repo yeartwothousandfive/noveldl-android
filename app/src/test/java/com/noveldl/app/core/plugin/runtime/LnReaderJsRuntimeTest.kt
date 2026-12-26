@@ -6,13 +6,7 @@ import com.noveldl.app.core.plugin.model.PluginFilterDefinition
 import com.noveldl.app.core.plugin.model.PluginFilterValue
 import com.noveldl.app.core.plugin.model.PluginRuntimeException
 import com.noveldl.app.core.plugin.model.PopularNovelsOptions
-import com.noveldl.app.core.plugin.security.PluginSignatureVerifier
 import com.noveldl.app.core.plugin.storage.InMemoryPluginKeyValueStore
-import java.security.KeyPair
-import java.security.KeyPairGenerator
-import java.security.Signature
-import java.security.spec.ECGenParameterSpec
-import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -33,7 +27,6 @@ class LnReaderJsRuntimeTest {
     private lateinit var server: MockWebServer
     private lateinit var store: InMemoryPluginKeyValueStore
     private lateinit var runtime: LnReaderJsRuntime
-    private lateinit var testKeyPair: KeyPair
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -47,26 +40,14 @@ class LnReaderJsRuntimeTest {
         server = MockWebServer()
         server.start()
         store = InMemoryPluginKeyValueStore()
-        val kpg = KeyPairGenerator.getInstance("EC")
-        kpg.initialize(ECGenParameterSpec("secp256r1"))
-        testKeyPair = kpg.generateKeyPair()
         runtime = LnReaderJsRuntime(
             okHttpClient = OkHttpClient.Builder().build(),
             userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
             keyValueStore = store,
             json = json,
-            pluginSignatureVerifier = PluginSignatureVerifier(testKeyPair.public),
             dispatcher = Dispatchers.IO,
             allowPrivateNetworkHosts = true,
         )
-    }
-
-    private fun sign(scriptCode: String): String {
-        val sig = Signature.getInstance("SHA256withECDSA").apply {
-            initSign(testKeyPair.private)
-            update(scriptCode.toByteArray(Charsets.UTF_8))
-        }
-        return Base64.getEncoder().encodeToString(sig.sign())
     }
 
     @After
@@ -239,7 +220,7 @@ class LnReaderJsRuntimeTest {
             exports.default = new SampleCheerioPlugin();
         """.trimIndent()
 
-        runtime.openSession("sample-cheerio", pluginScript, signature = sign(pluginScript)).use { session ->
+        runtime.openSession("sample-cheerio", pluginScript).use { session ->
             assertEquals("sample-cheerio", session.metadata.id)
             assertEquals("Sample Cheerio Source", session.metadata.name)
             assertEquals("1.2.3", session.metadata.version)
@@ -351,7 +332,7 @@ class LnReaderJsRuntimeTest {
             exports.default = new StreamingPlugin();
         """.trimIndent()
 
-        val result = runtime.parseChapter("streaming-demo", pluginScript, "/ch/1", signature = sign(pluginScript))
+        val result = runtime.parseChapter("streaming-demo", pluginScript, "/ch/1")
         assertTrue(result.contains("<p>Hello \u2014 \u201CWorld\u201D & Friends!</p>"))
         assertTrue(result.contains("<p>Line two.</p>"))
         assertFalse(result.contains("not chapter"))
@@ -390,7 +371,7 @@ class LnReaderJsRuntimeTest {
 
         var thrown: PluginRuntimeException? = null
         try {
-            runtime.parseChapter("cf-test", pluginScript, "/protected", signature = sign(pluginScript))
+            runtime.parseChapter("cf-test", pluginScript, "/protected")
         } catch (e: PluginRuntimeException) {
             thrown = e
         }
@@ -419,7 +400,7 @@ class LnReaderJsRuntimeTest {
 
         var thrown: PluginRuntimeException? = null
         try {
-            runtime.parseChapter("ssrf-test", pluginScript, "/x", signature = sign(pluginScript))
+            runtime.parseChapter("ssrf-test", pluginScript, "/x")
         } catch (e: PluginRuntimeException) {
             thrown = e
         }
@@ -465,7 +446,6 @@ class LnReaderJsRuntimeTest {
                 "legacy-fetchtext",
                 pluginScript,
                 pageNo = 1,
-                signature = sign(pluginScript),
             )
         } catch (e: PluginRuntimeException) {
             thrown = e
@@ -557,7 +537,7 @@ class LnReaderJsRuntimeTest {
             exports.default = new FilterAwarePlugin();
         """.trimIndent()
 
-        runtime.openSession("filter-aware", pluginScript, signature = sign(pluginScript)).use { session ->
+        runtime.openSession("filter-aware", pluginScript).use { session ->
             assertTrue(session.metadata.hasFilters)
 
             // Default options (filtersJson = null) must populate plugin.filters defaults.
@@ -604,7 +584,6 @@ class LnReaderJsRuntimeTest {
                 "boom-plugin",
                 pluginScript,
                 pageNo = 1,
-                signature = sign(pluginScript),
             )
         } catch (e: PluginRuntimeException) {
             thrown = e
@@ -687,7 +666,7 @@ class LnReaderJsRuntimeTest {
             exports.default = new GenreCatalogPlugin();
         """.trimIndent()
 
-        runtime.openSession("genre-catalog", pluginScript, signature = sign(pluginScript)).use { session ->
+        runtime.openSession("genre-catalog", pluginScript).use { session ->
             // 1. Default route returns HTML 404; plugin's catch block must execute cleanly and HTTP 404 is attached.
             var thrown: PluginRuntimeException? = null
             try {
@@ -752,7 +731,6 @@ class LnReaderJsRuntimeTest {
                 "uncaught-json",
                 pluginScript,
                 pageNo = 1,
-                signature = sign(pluginScript),
             )
         } catch (e: PluginRuntimeException) {
             thrown = e
@@ -788,7 +766,6 @@ class LnReaderJsRuntimeTest {
                 "null-reject",
                 pluginScript,
                 pageNo = 1,
-                signature = sign(pluginScript),
             )
         } catch (e: PluginRuntimeException) {
             thrown = e
@@ -799,7 +776,7 @@ class LnReaderJsRuntimeTest {
     }
 
     @Test
-    fun openSessionRejectsUnsignedPluginScript() = runBlocking {
+    fun openSessionLoadsUnsignedPluginScript() = runBlocking {
         val pluginScript = """
             exports.default = {
               id: 'unsigned-plugin',
@@ -810,17 +787,9 @@ class LnReaderJsRuntimeTest {
             };
         """.trimIndent()
 
-        var thrown: PluginRuntimeException? = null
-        try {
-            runtime.openSession("unsigned-plugin", pluginScript)
-        } catch (e: PluginRuntimeException) {
-            thrown = e
+        runtime.openSession("unsigned-plugin", pluginScript).use { session ->
+            assertEquals("unsigned-plugin", session.metadata.id)
+            assertEquals("Unsigned Plugin", session.metadata.name)
         }
-
-        assertTrue("Expected PluginRuntimeException", thrown != null)
-        assertEquals(
-            PluginSignatureVerifier.REJECTION_MESSAGE,
-            thrown!!.message,
-        )
     }
 }
