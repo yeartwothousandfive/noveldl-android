@@ -230,13 +230,13 @@ class DownloadQueueManagerTest {
         }
 
         val keptRecord = ExportedEpubRecord(
-            volumeIndex = 1,
-            totalVolumes = 1,
             fileName = keptFile.name,
             localPath = keptFile.absolutePath,
+            chapterRangeLabel = "Ch. 1-10",
+            chapterCount = 10,
             sizeBytes = keptFile.length(),
-            chapterStart = 1,
-            chapterEnd = 10,
+            volumeIndex = 1,
+            totalVolumes = 1,
         )
         jobDao.insert(
             sampleJob(
