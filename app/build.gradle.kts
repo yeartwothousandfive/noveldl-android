@@ -133,15 +133,26 @@ android {
     }
 }
 
+// Pin quickjs-kt alpha strictly across all configurations so transitive updates
+// cannot silently drift from the verified 1.0.0-alpha13 release.
+val pinnedQuickJsVersion = libs.versions.quickjs.get()
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "io.github.dokar3" && requested.name.startsWith("quickjs-kt")) {
+            useVersion(pinnedQuickJsVersion)
+            because("quickjs-kt is an alpha runtime dependency pinned to a verified version; see AGENTS.md")
+        }
+    }
+}
+
 // Use quickjs-kt's JVM host native artifact for local JVM unit tests while
 // keeping quickjs-kt-android for Android builds and instrumentation tests.
 configurations.matching { it.name.contains("UnitTest", ignoreCase = true) }.configureEach {
     resolutionStrategy.dependencySubstitution {
-        val quickJsVersion = libs.versions.quickjs.get()
         substitute(module("io.github.dokar3:quickjs-kt"))
-            .using(module("io.github.dokar3:quickjs-kt-jvm:$quickJsVersion"))
+            .using(module("io.github.dokar3:quickjs-kt-jvm:$pinnedQuickJsVersion"))
         substitute(module("io.github.dokar3:quickjs-kt-android"))
-            .using(module("io.github.dokar3:quickjs-kt-jvm:$quickJsVersion"))
+            .using(module("io.github.dokar3:quickjs-kt-jvm:$pinnedQuickJsVersion"))
     }
 }
 
@@ -187,7 +198,7 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
-    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.androidx.work.runtime)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

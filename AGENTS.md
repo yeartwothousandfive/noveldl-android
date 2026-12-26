@@ -73,8 +73,8 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
 - `core/network` — OkHttp client, `PersistentCookieJar`, `UserAgentProvider`,
   `CloudflareDetector`.
 - `core/plugin` — Import-only manifest parser, script storage, sandboxed
-  `quickjs-kt` LNReader runtime (`LnReaderJsRuntime`, `JsoupDomBridge`,
-  `JsRuntimeFetchBridge`, `LnReaderJsBootstrap` loading
+  LNReader runtime (`LnReaderJsRuntime`, `JsRuntimeHost` / `QuickJsHost`,
+  `JsoupDomBridge`, `JsRuntimeFetchBridge`, `LnReaderJsBootstrap` loading
   `res/raw/lnreader_bootstrap.js`).
 - `ui/*` — Jetpack Compose Material 3 screens (`browse`, `source`, `novel`,
   `queue`, `plugins`, `settings`, `logs`, `webview`, `navigation`) and focused
@@ -82,8 +82,14 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
 
 ## Key dependencies & caveats
 
-- `quickjs-kt = 1.0.0-alpha13` (`gradle/libs.versions.toml:20`) — alpha, on the
-  critical plugin-runtime path. Pin carefully; do not upgrade without an ADR.
+- `quickjs-kt = 1.0.0-alpha13` (`gradle/libs.versions.toml`) — alpha, on the
+  critical plugin-runtime path. Strictly pinned via `resolutionStrategy` in
+  `app/build.gradle.kts` and isolated behind `JsRuntimeHost` / `QuickJsHost`
+  so upgrading to 1.0 stable only touches `QuickJsHost.kt`. Do not upgrade
+  without an ADR.
+- `androidx.work:work-runtime = 2.10.0` (`gradle/libs.versions.toml`) —
+  WorkManager 2.9+ merged `CoroutineWorker` and Kotlin APIs directly into
+  `work-runtime`; `work-runtime-ktx` is an empty stub and was dropped in Plan 019.
 - Compose BOM, WorkManager, Room, Hilt, OkHttp, Jsoup, Coil.
 - `.editorconfig` at repo root: spaces, indent 4, LF, UTF-8.
 

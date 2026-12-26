@@ -27,8 +27,8 @@ Drift check baseline: commit `19f704d` (`git rev-parse --short HEAD` at plan tim
 | 015 | Extract embedded JS from LnReaderJsBootstrap into raw resource | 5 | P2 | S–M | 001 | DONE |
 | 016 | Unify error handling to one model across layers | 5 | P2 | M | 013 | DONE |
 | 017 | Split NovelCoverCard junk drawer into focused components | 5 | P3 | S | 001 | DONE |
-| 018 | Pin quickjs-kt alpha + thin QuickJs interface abstraction | 6 | P1 | M | 001 | TODO |
-| 019 | Migrate work-runtime-ktx to work-runtime | 6 | P2 | S–M | 001 | TODO |
+| 018 | Pin quickjs-kt alpha + thin QuickJs interface abstraction | 6 | P1 | M | 001 | DONE |
+| 019 | Migrate work-runtime-ktx to work-runtime | 6 | P2 | S–M | 001 | DONE |
 | 020 | Add size-capped OkHttp HTTP response cache | 7 | P1 | S | 001 | TODO |
 | 021 | Reuse QuickJS sessions and cache plugin scripts per pluginId | 7 | P1 | M | 018 | TODO |
 | 022 | Memoize chapter filter/sort derived state in NovelDetailViewModel | 7 | P2 | S | 012 | TODO |
