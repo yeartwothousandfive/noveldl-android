@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Agent-executed planning context for NovelDL (Android). Read this before making
-changes. Kept in sync with `README.md` build commands, `gradle/libs.versions.toml`
-dependencies, and `plans/README.md`.
+Agent context for NovelDL (Android). Read this before making changes. Kept in
+sync with `README.md` build commands and `gradle/libs.versions.toml`
+dependencies.
 
 ## Project
 
@@ -100,7 +100,7 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
   without an ADR.
 - `androidx.work:work-runtime = 2.10.0` (`gradle/libs.versions.toml`) —
   WorkManager 2.9+ merged `CoroutineWorker` and Kotlin APIs directly into
-  `work-runtime`; `work-runtime-ktx` is an empty stub and was dropped in Plan 019.
+  `work-runtime`; `work-runtime-ktx` is an empty stub and has been dropped.
 - Compose BOM, WorkManager, Room, Hilt, OkHttp, Jsoup, Coil.
 - `.editorconfig` at repo root: spaces, indent 4, LF, UTF-8.
 
@@ -112,20 +112,6 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
   apps, services, websites, or brand names in code, comments, README/docs, or
   commit messages. Use purely fictional placeholder names for examples/mockups.
   Only name third-party software that is an actual component/library/dependency.
-
-## Plans & how to run one
-
-- Plans live in `plans/` (numbered `001-*.md` … `036-*.md`), indexed by
-  `plans/README.md` with an execution-order/status table, dependencies, and
-  drift-check baselines.
-- Each plan is self-contained: current-state excerpts, exact commands, expected
-  results, scope, done criteria, STOP conditions. Run every verification command
-  and confirm the expected result before moving on. On a STOP condition, stop
-  and report — do not improvise.
-- When done, update the plan's status row in `plans/README.md` (unless a
-  reviewer maintains the index).
-- Git workflow per plan: dedicated branch (e.g. `advisor/001-pre-commit-hooks`),
-  conventional-commit message, **do not push or open a PR unless instructed**.
 
 ## Pre-commit hook
 
