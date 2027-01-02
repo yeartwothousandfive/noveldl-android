@@ -25,7 +25,6 @@ class BlockedHostException(host: String) :
  * image downloads, repository syncs, Coil, URL matching, and WebView navigation.
  */
 object SsrfGuard {
-    private val IPV4_LITERAL_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
     private const val DNS_LOOKUP_TIMEOUT_MS = 3_000L
 
     internal val DEFAULT_DNS_RESOLVER: (String) -> Array<InetAddress> =
@@ -41,27 +40,70 @@ object SsrfGuard {
     }
 
     /**
-     * Parses a numeric IP literal (IPv4 or IPv6, with or without brackets/zone ID) without
-     * performing a DNS lookup, returning `null` for domain names.
+     * Parses a numeric IP literal (IPv4 including decimal/hex/octal/shorthand forms, or IPv6
+     * with or without brackets/zone ID) without performing a DNS lookup, returning `null` for
+     * domain names.
      */
     fun parseIpLiteralOrNull(rawHost: String): InetAddress? {
         val cleaned = rawHost.trim().removePrefix("[").removeSuffix("]")
         if (cleaned.isEmpty()) return null
-        if (IPV4_LITERAL_REGEX.matches(cleaned)) {
-            val parts = cleaned.split('.')
-            val octets = ByteArray(4)
-            for (i in 0 until 4) {
-                val value = parts[i].toIntOrNull() ?: return null
-                if (value !in 0..255) return null
-                octets[i] = value.toByte()
-            }
-            return runCatching { InetAddress.getByAddress(octets) }.getOrNull()
-        }
         if (cleaned.contains(':')) {
             val withoutZone = cleaned.substringBefore('%')
             return runCatching { InetAddress.getByName(withoutZone) }.getOrNull()
         }
-        return null
+        return parseIpv4LiteralOrNull(cleaned)
+    }
+
+    private fun parseIpv4LiteralOrNull(raw: String): InetAddress? {
+        val host = raw.trimEnd('.')
+        if (host.isEmpty()) return null
+        val parts = host.split('.')
+        if (parts.size !in 1..4) return null
+        val values = LongArray(parts.size)
+        for (i in parts.indices) {
+            val v = parseIpv4Part(parts[i]) ?: return null
+            if (v < 0L) return null
+            values[i] = v
+        }
+        val lastIdx = values.lastIndex
+        for (i in 0 until lastIdx) {
+            if (values[i] > 0xFFL) return null
+        }
+        val lastMax = when (parts.size) {
+            1 -> 0xFFFF_FFFFL
+            2 -> 0x00FF_FFFFL
+            3 -> 0x0000_FFFFL
+            else -> 0xFFL
+        }
+        if (values[lastIdx] > lastMax) return null
+
+        var addr = values[lastIdx]
+        for (i in 0 until lastIdx) {
+            addr = addr or (values[i] shl (8 * (3 - i)))
+        }
+        val octets = byteArrayOf(
+            ((addr ushr 24) and 0xFFL).toByte(),
+            ((addr ushr 16) and 0xFFL).toByte(),
+            ((addr ushr 8) and 0xFFL).toByte(),
+            (addr and 0xFFL).toByte(),
+        )
+        return runCatching { InetAddress.getByAddress(octets) }.getOrNull()
+    }
+
+    private fun parseIpv4Part(part: String): Long? {
+        if (part.isEmpty()) return null
+        return when {
+            part.startsWith("0x", ignoreCase = true) -> {
+                val hex = part.substring(2)
+                if (hex.isEmpty()) null else hex.toLongOrNull(16)
+            }
+            part.length > 1 && part[0] == '0' -> {
+                if (part.all { it in '0'..'7' }) part.toLongOrNull(8) else null
+            }
+            else -> {
+                if (part.all { it in '0'..'9' }) part.toLongOrNull(10) else null
+            }
+        }
     }
 
     /**

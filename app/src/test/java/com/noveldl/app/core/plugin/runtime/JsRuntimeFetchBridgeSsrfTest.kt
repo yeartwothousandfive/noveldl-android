@@ -210,6 +210,10 @@ class JsRuntimeFetchBridgeSsrfTest {
         assertTrue(CloudflareWebViewViewModel.isNavigationUrlAllowed("https://reader.example.com/novel"))
         assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("https://127.0.0.1/admin"))
         assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("http://2130706433/secret"))
+        assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("http://0x7f000001/secret"))
+        assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("http://0177.0.0.1/secret"))
+        assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("http://127.1/secret"))
+        assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("http://intranet/admin"))
         assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("http://[64:ff9b::10.0.0.1]/"))
         assertFalse(CloudflareWebViewViewModel.isNavigationUrlAllowed("javascript:alert(1)"))
 

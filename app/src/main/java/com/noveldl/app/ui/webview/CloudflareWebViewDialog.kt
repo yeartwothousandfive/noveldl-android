@@ -122,7 +122,8 @@ class CloudflareWebViewViewModel @Inject constructor(
         internal fun isNavigationUrlAllowed(rawUrl: String?): Boolean {
             val parsed = rawUrl?.trim()?.toHttpUrlOrNull() ?: return false
             if (parsed.scheme != "http" && parsed.scheme != "https") return false
-            return !SsrfGuard.isBlockedHostOrLiteral(parsed.host)
+            if (SsrfGuard.isBlockedHostOrLiteral(parsed.host)) return false
+            return parsed.host.contains('.') || SsrfGuard.parseIpLiteralOrNull(parsed.host) != null
         }
     }
 }
