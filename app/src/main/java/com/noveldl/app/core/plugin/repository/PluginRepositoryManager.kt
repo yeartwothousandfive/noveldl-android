@@ -7,6 +7,7 @@ import com.noveldl.app.core.database.entity.AvailablePluginEntity
 import com.noveldl.app.core.database.entity.InstalledPluginEntity
 import com.noveldl.app.core.database.entity.PluginRepositoryEntity
 import com.noveldl.app.core.logging.AppLogger
+import com.noveldl.app.core.network.SsrfGuard
 import com.noveldl.app.core.plugin.model.AvailablePlugin
 import com.noveldl.app.core.plugin.model.InstalledPlugin
 import com.noveldl.app.core.plugin.model.PluginBackupEntry
@@ -46,17 +47,46 @@ data class RepoRefreshSummary(
  * and Room persistence. Zero scrapers are bundled.
  */
 @Singleton
-open class PluginRepositoryManager @Inject constructor(
+open class PluginRepositoryManager(
     private val repositoryDao: PluginRepositoryDao,
     private val availablePluginDao: AvailablePluginDao,
     private val installedPluginDao: InstalledPluginDao,
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val scriptStorage: PluginScriptStorage,
     private val keyValueStore: PluginKeyValueStore,
     private val jsRuntime: LnReaderJsRuntime,
     private val json: Json,
     private val logger: AppLogger,
+    allowPrivateNetworkHosts: Boolean = false,
 ) {
+    @Inject
+    constructor(
+        repositoryDao: PluginRepositoryDao,
+        availablePluginDao: AvailablePluginDao,
+        installedPluginDao: InstalledPluginDao,
+        okHttpClient: OkHttpClient,
+        scriptStorage: PluginScriptStorage,
+        keyValueStore: PluginKeyValueStore,
+        jsRuntime: LnReaderJsRuntime,
+        json: Json,
+        logger: AppLogger,
+    ) : this(
+        repositoryDao = repositoryDao,
+        availablePluginDao = availablePluginDao,
+        installedPluginDao = installedPluginDao,
+        okHttpClient = okHttpClient,
+        scriptStorage = scriptStorage,
+        keyValueStore = keyValueStore,
+        jsRuntime = jsRuntime,
+        json = json,
+        logger = logger,
+        allowPrivateNetworkHosts = false,
+    )
+
+    private val effectiveClient: OkHttpClient = SsrfGuard.guardClient(
+        client = okHttpClient,
+        allowPrivateNetworkHosts = allowPrivateNetworkHosts,
+    )
     private val scriptCache = ConcurrentHashMap<String, String>()
 
     fun observeRepositories(): Flow<List<PluginRepository>> =
@@ -408,7 +438,7 @@ open class PluginRepositoryManager @Inject constructor(
                 .get()
                 .build()
 
-            okHttpClient.newCall(request).execute().use { response ->
+            effectiveClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IOException("HTTP ${response.code} ${response.message} while fetching ${parsed.host}")
                 }

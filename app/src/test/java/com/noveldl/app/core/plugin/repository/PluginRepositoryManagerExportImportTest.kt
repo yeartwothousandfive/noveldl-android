@@ -92,6 +92,7 @@ class PluginRepositoryManagerExportImportTest {
     private fun buildManager(
         repoDao: FakeRepoDao = FakeRepoDao(),
         installedDao: FakeInstalledDao = FakeInstalledDao(),
+        allowPrivateNetworkHosts: Boolean = false,
     ): PluginRepositoryManager {
         val client = OkHttpClient.Builder().build()
         val keyStore = InMemoryPluginKeyValueStore()
@@ -101,6 +102,7 @@ class PluginRepositoryManagerExportImportTest {
             keyValueStore = keyStore,
             json = json,
             dispatcher = Dispatchers.IO,
+            allowPrivateNetworkHosts = allowPrivateNetworkHosts,
         )
         return PluginRepositoryManager(
             repositoryDao = repoDao,
@@ -112,6 +114,7 @@ class PluginRepositoryManagerExportImportTest {
             jsRuntime = runtime,
             json = json,
             logger = AppLogger(TestContext(tempFolder.newFolder("logs_${System.nanoTime()}"))),
+            allowPrivateNetworkHosts = allowPrivateNetworkHosts,
         )
     }
 
@@ -193,7 +196,6 @@ class PluginRepositoryManagerExportImportTest {
             server.enqueue(MockResponse().setResponseCode(200).setBody(script))
 
             val installedDao = FakeInstalledDao()
-            val manager = buildManager(installedDao = installedDao)
             val available = AvailablePlugin(
                 repoId = 1L,
                 pluginId = "unsigned-repo-plugin",
@@ -206,6 +208,12 @@ class PluginRepositoryManagerExportImportTest {
                 signature = null,
             )
 
+            // Default SSRF-guarded manager must reject loopback plugin URLs.
+            val guardedManager = buildManager(installedDao = installedDao, allowPrivateNetworkHosts = false)
+            assertTrue(guardedManager.installPlugin(available).isFailure)
+            assertEquals(0, server.requestCount)
+
+            val manager = buildManager(installedDao = installedDao, allowPrivateNetworkHosts = true)
             val installed = manager.installPlugin(available).getOrThrow()
 
             assertEquals("unsigned-repo-plugin", installed.id)

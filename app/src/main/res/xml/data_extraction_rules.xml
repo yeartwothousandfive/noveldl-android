@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="file" path="cache/" />
+        <exclude domain="file" path="chapter_cache/" />
         <exclude domain="file" path="exports/" />
+        <exclude domain="file" path="logs/" />
+        <exclude domain="sharedpref" path="noveldl_cookies.xml" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="file" path="cache/" />
+        <exclude domain="file" path="chapter_cache/" />
+        <exclude domain="file" path="exports/" />
+        <exclude domain="file" path="logs/" />
+        <exclude domain="sharedpref" path="noveldl_cookies.xml" />
     </device-transfer>
 </data-extraction-rules>

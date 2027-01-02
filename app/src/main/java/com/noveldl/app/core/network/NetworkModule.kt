@@ -76,58 +76,77 @@ object NetworkModule {
         cookieJar: PersistentCookieJar,
         userAgentProvider: UserAgentProvider,
         appLogger: AppLogger,
-    ): OkHttpClient = OkHttpClient.Builder()
-        .cache(
-            Cache(
-                directory = File(context.cacheDir, HTTP_CACHE_DIR_NAME),
-                maxSize = HTTP_CACHE_MAX_SIZE_BYTES,
-            ),
-        )
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 8
-            },
-        )
-        .cookieJar(cookieJar)
-        .addInterceptor(UserAgentInterceptor(userAgentProvider))
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val correlationId = LogCorrelation.current()
-            val queryPart = request.url.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
-            val target = "${request.method} ${request.url.host}${request.url.encodedPath}$queryPart"
-            val startedAtMs = System.currentTimeMillis()
-            try {
-                val response = chain.proceed(request)
-                val elapsedMs = System.currentTimeMillis() - startedAtMs
-                val level = when {
-                    response.code >= 500 -> LogLevel.ERROR
-                    response.code >= 400 -> LogLevel.WARN
-                    else -> LogLevel.DEBUG
-                }
-                appLogger.log(
-                    level = level,
-                    tag = "HTTP",
-                    message = "$target -> ${response.code} (${elapsedMs}ms)",
-                    correlationId = correlationId,
-                )
-                response
-            } catch (ioe: IOException) {
-                if (!chain.call().isCanceled()) {
+    ): OkHttpClient = buildOkHttpClient(
+        context = context,
+        cookieJar = cookieJar,
+        userAgentProvider = userAgentProvider,
+        appLogger = appLogger,
+        allowPrivateNetworkHosts = false,
+    )
+
+    internal fun buildOkHttpClient(
+        context: Context,
+        cookieJar: PersistentCookieJar,
+        userAgentProvider: UserAgentProvider,
+        appLogger: AppLogger,
+        allowPrivateNetworkHosts: Boolean = false,
+    ): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .cache(
+                Cache(
+                    directory = File(context.cacheDir, HTTP_CACHE_DIR_NAME),
+                    maxSize = HTTP_CACHE_MAX_SIZE_BYTES,
+                ),
+            )
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 8
+                },
+            )
+            .cookieJar(cookieJar)
+            .addInterceptor(UserAgentInterceptor(userAgentProvider))
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val correlationId = LogCorrelation.current()
+                val queryPart = request.url.encodedQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+                val target = "${request.method} ${request.url.scheme}://${request.url.host}${request.url.encodedPath}$queryPart"
+                val startedAtMs = System.currentTimeMillis()
+                try {
+                    val response = chain.proceed(request)
                     val elapsedMs = System.currentTimeMillis() - startedAtMs
-                    appLogger.e(
+                    val level = when {
+                        response.code >= 500 -> LogLevel.ERROR
+                        response.code >= 400 -> LogLevel.WARN
+                        else -> LogLevel.DEBUG
+                    }
+                    appLogger.log(
+                        level = level,
                         tag = "HTTP",
-                        message = "$target failed after ${elapsedMs}ms (${ioe.javaClass.simpleName}: ${ioe.message})",
+                        message = "$target -> ${response.code} (${elapsedMs}ms)",
                         correlationId = correlationId,
                     )
+                    response
+                } catch (ioe: IOException) {
+                    if (!chain.call().isCanceled()) {
+                        val elapsedMs = System.currentTimeMillis() - startedAtMs
+                        appLogger.e(
+                            tag = "HTTP",
+                            message = "$target failed after ${elapsedMs}ms (${ioe.javaClass.simpleName}: ${ioe.message})",
+                            correlationId = correlationId,
+                        )
+                    }
+                    throw ioe
                 }
-                throw ioe
             }
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+        if (!allowPrivateNetworkHosts) {
+            SsrfGuard.applyTo(builder)
         }
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+        return builder.build()
+    }
 }

@@ -54,9 +54,11 @@ import com.noveldl.app.core.browse.NovelUrlMatcher
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.network.CloudflareDetector
 import com.noveldl.app.core.network.PersistentCookieJar
+import com.noveldl.app.core.network.SsrfGuard
 import com.noveldl.app.core.network.UserAgentProvider
 import com.noveldl.app.core.preferences.UserSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import javax.inject.Inject
 
 @HiltViewModel
@@ -72,13 +74,14 @@ class CloudflareWebViewViewModel @Inject constructor(
     val desktopUserAgent: String
         get() = UserSettings.toDesktopUserAgent(userAgent)
 
-    fun syncCookiesFromWebView(urls: List<String>): Boolean {
+    fun syncCookiesFromWebView(initialUrl: String, urls: List<String>): Boolean {
+        val allowedUrls = filterAllowedCookieUrls(initialUrl, urls)
+        if (allowedUrls.isEmpty()) return false
         val cookieManager = CookieManager.getInstance()
         cookieManager.flush()
         var hasClearance = false
         var syncedHosts = 0
-        for (url in urls.distinct()) {
-            if (url.isBlank()) continue
+        for (url in allowedUrls) {
             val rawCookie = cookieManager.getCookie(url)
             if (!rawCookie.isNullOrBlank()) {
                 cookieJar.importCookieHeader(url, rawCookie)
@@ -88,9 +91,39 @@ class CloudflareWebViewViewModel @Inject constructor(
                 hasClearance = true
             }
         }
-        val host = NovelUrlMatcher.extractDisplayHost(urls.lastOrNull() ?: urls.firstOrNull())
+        val host = NovelUrlMatcher.extractDisplayHost(allowedUrls.lastOrNull() ?: initialUrl)
         logger.i("WebView", "Synced cookies for $host ($syncedHosts URL(s), clearance=$hasClearance)")
         return hasClearance
+    }
+
+    companion object {
+        internal fun filterAllowedCookieUrls(
+            initialUrl: String,
+            candidateUrls: List<String>,
+        ): List<String> {
+            val initialParsed = initialUrl.trim().toHttpUrlOrNull() ?: return emptyList()
+            if (initialParsed.scheme != "http" && initialParsed.scheme != "https") return emptyList()
+            if (SsrfGuard.isBlockedHostOrLiteral(initialParsed.host)) return emptyList()
+            val allowedPartition = PersistentCookieJar.registrableDomain(initialParsed.host)
+            return candidateUrls
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .filter { candidate ->
+                    val parsed = candidate.toHttpUrlOrNull() ?: return@filter false
+                    (parsed.scheme == "http" || parsed.scheme == "https") &&
+                        !SsrfGuard.isBlockedHostOrLiteral(parsed.host) &&
+                        PersistentCookieJar.registrableDomain(parsed.host) == allowedPartition
+                }
+                .toList()
+        }
+
+        internal fun isNavigationUrlAllowed(rawUrl: String?): Boolean {
+            val parsed = rawUrl?.trim()?.toHttpUrlOrNull() ?: return false
+            if (parsed.scheme != "http" && parsed.scheme != "https") return false
+            return !SsrfGuard.isBlockedHostOrLiteral(parsed.host)
+        }
     }
 }
 
@@ -176,9 +209,13 @@ fun CloudflareWebViewDialog(
                                         viewModel.userAgent
                                     }
                                     val targetUrl = NovelUrlMatcher.normalizeInputUrl(
-                                        view.url ?: currentUrl,
+                                        rawInput = view.url ?: currentUrl,
+                                        allowLocalhost = false,
                                     )?.toString()
-                                        ?: NovelUrlMatcher.normalizeInputUrl(initialUrl)?.toString()
+                                        ?: NovelUrlMatcher.normalizeInputUrl(
+                                            rawInput = initialUrl,
+                                            allowLocalhost = false,
+                                        )?.toString()
                                     if (targetUrl != null) {
                                         view.loadUrl(targetUrl)
                                     } else {
@@ -209,7 +246,10 @@ fun CloudflareWebViewDialog(
                         }
                         FilledTonalButton(
                             onClick = {
-                                viewModel.syncCookiesFromWebView(listOf(initialUrl, currentUrl))
+                                viewModel.syncCookiesFromWebView(
+                                    initialUrl = initialUrl,
+                                    urls = listOf(initialUrl, currentUrl),
+                                )
                                 onCookiesApplied()
                             },
                             modifier = Modifier.padding(end = 8.dp),
@@ -308,14 +348,18 @@ fun CloudflareWebViewDialog(
                             onProgressChanged = { loadProgress = it },
                             onPageFinished = { finishedUrl, finishedTitle ->
                                 val hasClearance = viewModel.syncCookiesFromWebView(
-                                    listOf(initialUrl, finishedUrl),
+                                    initialUrl = initialUrl,
+                                    urls = listOf(initialUrl, finishedUrl),
                                 )
                                 clearanceReady = hasClearance &&
                                     !CloudflareDetector.isChallengePageTitle(finishedTitle)
                             },
                         ).also { webView ->
                             webViewRef = webView
-                            NovelUrlMatcher.normalizeInputUrl(initialUrl)?.toString()?.let { safeUrl ->
+                            NovelUrlMatcher.normalizeInputUrl(
+                                rawInput = initialUrl,
+                                allowLocalhost = false,
+                            )?.toString()?.let { safeUrl ->
                                 webView.loadUrl(safeUrl)
                             }
                         }
@@ -364,8 +408,7 @@ private fun createConfiguredWebView(
                 view: WebView?,
                 request: WebResourceRequest?,
             ): Boolean {
-                val scheme = request?.url?.scheme?.lowercase()
-                return scheme != "http" && scheme != "https"
+                return !CloudflareWebViewViewModel.isNavigationUrlAllowed(request?.url?.toString())
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

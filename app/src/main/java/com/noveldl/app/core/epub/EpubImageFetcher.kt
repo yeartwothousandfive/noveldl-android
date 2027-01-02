@@ -1,6 +1,7 @@
 package com.noveldl.app.core.epub
 
 import com.noveldl.app.core.download.ChapterCacheStorage
+import com.noveldl.app.core.network.SsrfGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -11,15 +12,31 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Fetches cover and inline chapter images via the shared [OkHttpClient] (inheriting Cloudflare
- * session cookies & User-Agent), validates format magic bytes, enforces size limits, and caches
- * images per download job on disk.
+ * Fetches cover and inline chapter images via the shared SSRF-guarded [OkHttpClient] (inheriting
+ * Cloudflare session cookies & User-Agent), validates format magic bytes, enforces size limits,
+ * and caches images per download job on disk.
  */
 @Singleton
-class EpubImageFetcher @Inject constructor(
-    private val okHttpClient: OkHttpClient,
+class EpubImageFetcher(
+    okHttpClient: OkHttpClient,
     private val chapterCacheStorage: ChapterCacheStorage,
+    allowPrivateNetworkHosts: Boolean = false,
 ) {
+    @Inject
+    constructor(
+        okHttpClient: OkHttpClient,
+        chapterCacheStorage: ChapterCacheStorage,
+    ) : this(
+        okHttpClient = okHttpClient,
+        chapterCacheStorage = chapterCacheStorage,
+        allowPrivateNetworkHosts = false,
+    )
+
+    private val effectiveClient: OkHttpClient = SsrfGuard.guardClient(
+        client = okHttpClient,
+        allowPrivateNetworkHosts = allowPrivateNetworkHosts,
+    )
+
     suspend fun fetchImage(
         jobId: Long,
         imageUrl: String,
@@ -43,7 +60,7 @@ class EpubImageFetcher @Inject constructor(
         }
 
         val asset = runCatching {
-            okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+            effectiveClient.newCall(requestBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) return@use null
                 val body = response.body ?: return@use null
                 val declaredLen = body.contentLength()

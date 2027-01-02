@@ -1,6 +1,7 @@
 package com.noveldl.app.core.browse
 
 import com.noveldl.app.BuildConfig
+import com.noveldl.app.core.network.SsrfGuard
 import com.noveldl.app.core.plugin.model.InstalledPlugin
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -25,7 +26,7 @@ object NovelUrlMatcher {
      * Parses and normalizes user-entered URL text. Prepends `https://` when a bare domain/path
      * is provided (e.g. `example.com/novel/foo`), and rejects non-HTTP(S) schemes.
      *
-     * `localhost` (and `*.localhost`) is permitted only when [allowLocalhost] is `true`
+     * Localhost and private/reserved addresses are permitted only when [allowLocalhost] is `true`
      * (enabled by default in debug builds for local testing; blocked in release builds).
      */
     fun normalizeInputUrl(
@@ -49,7 +50,10 @@ object NovelUrlMatcher {
         if (isLocalhost) {
             return if (allowLocalhost) parsed else null
         }
-        if (!parsed.host.contains('.')) {
+        if (!allowLocalhost && SsrfGuard.isBlockedHostOrLiteral(parsed.host)) {
+            return null
+        }
+        if (!parsed.host.contains('.') && SsrfGuard.parseIpLiteralOrNull(parsed.host) == null) {
             return null
         }
         return parsed

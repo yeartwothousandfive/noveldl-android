@@ -248,22 +248,22 @@ class PersistentCookieJar(
         name = name,
     )
 
-    /**
-     * Approximates the registrable domain (eTLD+1) without a public-suffix list: the last
-     * two labels for domain-like hosts, the full host for IP addresses. Used to partition
-     * cookies so one source cannot read another source's cookies.
-     */
-    private fun registrableDomain(host: String): String {
-        val labels = host.lowercase().split('.').filter { it.isNotEmpty() }
-        return if (labels.size >= 2 && labels.any { !it.all { it.isDigit() } }) {
-            labels.takeLast(2).joinToString(".")
-        } else {
-            host.lowercase()
-        }
-    }
-
     companion object {
         private const val DEFAULT_WEBVIEW_COOKIE_TTL_MS = 24L * 60L * 60L * 1000L
+
+        /**
+         * Approximates the registrable domain (eTLD+1) without a public-suffix list: the last
+         * two labels for domain-like hosts, the full host for IP addresses. Used to partition
+         * cookies so one source cannot read another source's cookies.
+         */
+        fun registrableDomain(host: String): String {
+            val labels = host.lowercase().split('.').filter { it.isNotEmpty() }
+            return if (labels.size >= 2 && labels.any { !it.all { it.isDigit() } }) {
+                labels.takeLast(2).joinToString(".")
+            } else {
+                host.lowercase()
+            }
+        }
         private val RESERVED_COOKIE_ATTRIBUTES = setOf(
             "domain",
             "path",

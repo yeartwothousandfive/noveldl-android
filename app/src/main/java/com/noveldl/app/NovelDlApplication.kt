@@ -16,6 +16,7 @@ import coil3.request.ImageRequest
 import com.noveldl.app.core.download.DownloadQueueManager
 import com.noveldl.app.core.logging.AppLogger
 import com.noveldl.app.core.logging.LogRedactor
+import com.noveldl.app.core.network.SsrfGuard
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,7 @@ class NovelDlApplication : Application(), Configuration.Provider, SingletonImage
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { SsrfGuard.guardClient(okHttpClient) }))
             }
             .eventListener(
                 object : EventListener() {

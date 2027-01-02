@@ -10,10 +10,10 @@ Drift check baseline: commit `1e82ae0` (`git rev-parse --short HEAD` at plan tim
 
 | Plan | Title | Phase | Priority | Effort | Depends on | Status |
 |------|-------|-------|----------|--------|------------|--------|
-| 001 | Shared `SsrfGuard` across redirects, IPv6 transition ranges, images, repos, Coil, and WebView | 1 | P0 | M | — | TODO |
-| 002 | Preserve URL scheme in HTTP logs and close `LogRedactor` redaction gaps | 1 | P0 | S | — | TODO |
-| 003 | Cap `JsRuntimeFetchBridge` response bodies and harden `__native_storage` / `PluginKeyValueStore` | 1 | P0 | M | — | TODO |
-| 004 | Fix Android Auto Backup and device-transfer exclusion rules (`chapter_cache/`, `logs/`, cookies) | 1 | P1 | S | — | TODO |
+| 001 | Shared `SsrfGuard` across redirects, IPv6 transition ranges, images, repos, Coil, and WebView | 1 | P0 | M | — | DONE |
+| 002 | Preserve URL scheme in HTTP logs and close `LogRedactor` redaction gaps | 1 | P0 | S | — | DONE |
+| 003 | Cap `JsRuntimeFetchBridge` response bodies and harden `__native_storage` / `PluginKeyValueStore` | 1 | P0 | M | — | DONE |
+| 004 | Fix Android Auto Backup and device-transfer exclusion rules (`chapter_cache/`, `logs/`, cookies) | 1 | P1 | S | — | DONE |
 | 005 | Fix UTF-16 surrogate-pair stripping and minor sanitization edge cases in `EpubHtmlSanitizer` | 2 | P0 | S | — | TODO |
 | 006 | Fix `DownloadQueueManager.deleteJob` shared-worker stall and `clearFinishedJobs` cache leak | 2 | P0 | M | — | TODO |
 | 007 | Protect in-flight `PACKAGING` EPUBs from orphan pruning and honor mid-packaging cancellation | 2 | P0 | M | 006 | TODO |

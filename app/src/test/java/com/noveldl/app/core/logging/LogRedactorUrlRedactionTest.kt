@@ -59,4 +59,41 @@ class LogRedactorUrlRedactionTest {
         assertTrue(exported.contains("IllegalStateException: upstream failed"))
         assertTrue(exported.contains("https://reader.example.com/search?access_token=[REDACTED]"))
     }
+
+    @Test
+    fun redactsAuthHeadersApiKeyCamelCaseJsonFragmentSecretsAndSessionCookies() {
+        val raw = buildString {
+            appendLine("Authorization: Basic dXNlcjpwYXNzMTIz")
+            appendLine("Authorization: Token tok_header_999")
+            appendLine("Authorization: ApiKey ak_header_888")
+            appendLine("X-API-Key: xak_secret_777")
+            appendLine("""{"apiKey":"ck_1","accessToken":"at_2","refreshToken":"rt_3","clientSecret":"cs_4","title":"Safe"}""")
+            appendLine("Redirect https://reader.example.com/cb#access_token=frag_at_5&state=ok")
+            appendLine("Cookies inline: __cf_bm=bm_secret; PHPSESSID=php_secret; JSESSIONID=js_secret; connect.sid=s%3Aconn_secret")
+        }
+
+        val redacted = LogRedactor.redact(raw)
+
+        for (secret in listOf(
+            "dXNlcjpwYXNzMTIz",
+            "tok_header_999",
+            "ak_header_888",
+            "xak_secret_777",
+            "ck_1",
+            "at_2",
+            "rt_3",
+            "cs_4",
+            "frag_at_5",
+            "bm_secret",
+            "php_secret",
+            "js_secret",
+            "conn_secret",
+        )) {
+            assertFalse("Expected secret '$secret' to be redacted", redacted.contains(secret))
+        }
+        assertTrue(redacted.contains("Authorization: Basic [REDACTED]"))
+        assertTrue(redacted.contains("X-API-Key: [REDACTED]"))
+        assertTrue(redacted.contains(""""title":"Safe""""))
+        assertTrue(redacted.contains("#access_token=[REDACTED]&state=ok"))
+    }
 }

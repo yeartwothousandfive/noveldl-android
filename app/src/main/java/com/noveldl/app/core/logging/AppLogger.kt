@@ -118,16 +118,20 @@ suspend fun <T> withLogCorrelation(
  */
 object LogRedactor {
     private val BEARER_REGEX = Regex("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+")
+    private val AUTH_HEADER_REGEX =
+        Regex("(?i)(Authorization\\s*:\\s*(?:(?:Bearer|Basic|Token|ApiKey)\\s+)?)[A-Za-z0-9._~+/=-]+")
+    private val API_KEY_HEADER_REGEX =
+        Regex("(?i)(X-API-Key\\s*:\\s*)[^\\s,;\"'\\r\\n]+")
     private val JSON_SECRET_REGEX =
-        Regex("(?i)(\"(?:pin|token|password|authorization|secret|api_key|access_token|refresh_token|cookie)\"\\s*:\\s*\")[^\"]*(\")")
+        Regex("(?i)(\"(?:pin|token|password|authorization|secret|api_key|apikey|access_token|accesstoken|refresh_token|refreshtoken|client_secret|clientsecret|id_token|idtoken|cookie)\"\\s*:\\s*\")[^\"]*(\")")
     private val QUERY_SECRET_REGEX =
         Regex(
-            "(?i)([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|Signature|token|access_token|refresh_token|id_token|oauth_token|auth|key|api_key|apikey|secret|password|passwd|session|session_id|sid|jwt|sig|credential|cookie)=)[^&\\s\"'<>\\)\\]]+",
+            "(?i)([?&#](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|Signature|token|access_token|accesstoken|refresh_token|refreshtoken|id_token|idtoken|oauth_token|auth|key|api_key|apikey|client_secret|clientsecret|secret|password|passwd|session|session_id|sid|jwt|sig|credential|cookie)=)[^&#\\s\"'<>\\)\\]]+",
         )
     private val COOKIE_HEADER_REGEX =
         Regex("(?i)((?:Set-)?Cookie\\s*:\\s*)[^\\r\\n]+")
-    private val CF_CLEARANCE_REGEX =
-        Regex("(?i)(cf_clearance=)[^;\\s\"']+")
+    private val SESSION_COOKIE_REGEX =
+        Regex("(?i)(\\b(?:cf_clearance|__cf_bm|PHPSESSID|JSESSIONID|connect\\.sid)=)[^;\\s\"'&]+")
     private val URL_USERINFO_REGEX =
         Regex("(https?://)[^/@\\s\"'<>]+@")
     private val JWT_REGEX =
@@ -150,6 +154,8 @@ object LogRedactor {
     fun redact(input: String): String {
         if (input.isEmpty()) return input
         return input
+            .replace(AUTH_HEADER_REGEX) { "${it.groupValues[1]}[REDACTED]" }
+            .replace(API_KEY_HEADER_REGEX) { "${it.groupValues[1]}[REDACTED]" }
             .replace(BEARER_REGEX) { "${it.groupValues[1]}[REDACTED]" }
             .replace(JSON_SECRET_REGEX) { "${it.groupValues[1]}[REDACTED]${it.groupValues[2]}" }
             .replace(URL_USERINFO_REGEX) { "${it.groupValues[1]}[REDACTED]@" }
@@ -158,7 +164,7 @@ object LogRedactor {
             .replace(URL_HEX_TOKEN_SEGMENT_REGEX) { "${it.groupValues[1]}[REDACTED]" }
             .replace(JWT_REGEX, "[REDACTED]")
             .replace(COOKIE_HEADER_REGEX) { "${it.groupValues[1]}[REDACTED]" }
-            .replace(CF_CLEARANCE_REGEX) { "${it.groupValues[1]}[REDACTED]" }
+            .replace(SESSION_COOKIE_REGEX) { "${it.groupValues[1]}[REDACTED]" }
     }
 
     /**

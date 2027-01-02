@@ -47,27 +47,67 @@ class NetworkModuleCacheTest {
         server.shutdown()
     }
 
-    private fun buildClient(): Pair<okhttp3.OkHttpClient, TestContext> {
+    private fun buildClient(
+        allowPrivateNetworkHosts: Boolean = false,
+    ): Triple<okhttp3.OkHttpClient, TestContext, AppLogger> {
         val filesDir = tempFolder.newFolder("files-${System.nanoTime()}")
         val cacheDir = tempFolder.newFolder("cache-${System.nanoTime()}")
         val context = TestContext(filesDirOverride = filesDir, cacheDirOverride = cacheDir)
-        val client = NetworkModule.provideOkHttpClient(
-            context = context,
-            cookieJar = PersistentCookieJar(InMemoryCookiePersistence()),
-            userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
-            appLogger = AppLogger(context),
-        )
-        return client to context
+        val logger = AppLogger(context)
+        val client = if (allowPrivateNetworkHosts) {
+            NetworkModule.buildOkHttpClient(
+                context = context,
+                cookieJar = PersistentCookieJar(InMemoryCookiePersistence()),
+                userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
+                appLogger = logger,
+                allowPrivateNetworkHosts = true,
+            )
+        } else {
+            NetworkModule.provideOkHttpClient(
+                context = context,
+                cookieJar = PersistentCookieJar(InMemoryCookiePersistence()),
+                userAgentProvider = StaticUserAgentProvider("NovelDL-Test-Agent/1.0"),
+                appLogger = logger,
+            )
+        }
+        return Triple(client, context, logger)
     }
 
     @Test
-    fun provideOkHttpClientConfiguresSizeCappedDiskCache() {
-        val (client, context) = buildClient()
+    fun provideOkHttpClientConfiguresSizeCappedDiskCacheAndBlocksPrivateHosts() {
+        val (client, context, _) = buildClient(allowPrivateNetworkHosts = false)
         try {
             val cache = client.cache
             assertNotNull("Expected OkHttpClient to have a disk cache", cache)
             assertEquals(NetworkModule.HTTP_CACHE_MAX_SIZE_BYTES, cache!!.maxSize())
             assertEquals(File(context.cacheDir, NetworkModule.HTTP_CACHE_DIR_NAME), cache.directory)
+
+            val request = okhttp3.Request.Builder()
+                .url(server.url("/private-check"))
+                .build()
+            val error = runCatching { client.newCall(request).execute().close() }.exceptionOrNull()
+            assertTrue("Expected BlockedHostException, got $error", error is BlockedHostException)
+        } finally {
+            client.cache?.close()
+        }
+    }
+
+    @Test
+    fun httpLogsIncludeSchemeSoPathAndHexTokensAreRedacted() {
+        val (client, _, logger) = buildClient(allowPrivateNetworkHosts = true)
+        try {
+            server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+
+            val tokenUrl = server.url("/token/supersecret123/chapter/1")
+            val hexUrl = server.url("/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6/ch-1.html")
+            client.newCall(okhttp3.Request.Builder().url(tokenUrl).build()).execute().close()
+            client.newCall(okhttp3.Request.Builder().url(hexUrl).build()).execute().close()
+
+            val messages = logger.entries.value.filter { it.tag == "HTTP" }.map { it.message }
+            assertTrue(messages.any { it.contains("http://") && it.contains("/token/[REDACTED]/chapter/1") })
+            assertTrue(messages.any { it.contains("http://") && it.contains("/[REDACTED]/ch-1.html") })
+            assertTrue(messages.none { it.contains("supersecret123") || it.contains("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6") })
         } finally {
             client.cache?.close()
         }
@@ -75,7 +115,7 @@ class NetworkModuleCacheTest {
 
     @Test
     fun fetchBridgeDoesNotForceMaxAgeZeroAndServesCacheableResponsesFromCache() = runBlocking {
-        val (client, _) = buildClient()
+        val (client, _, _) = buildClient(allowPrivateNetworkHosts = true)
         try {
             server.enqueue(
                 MockResponse()

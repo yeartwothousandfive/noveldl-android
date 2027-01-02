@@ -415,8 +415,12 @@ class LnReaderJsRuntime(
         session.resolveUrl(path, isNovel)
     }
 
-    private fun handleStorageOp(pluginId: String, requestJson: String): String {
-        val req = json.decodeFromString<NativeStorageRequest>(requestJson)
+    internal fun handleStorageOp(pluginId: String, requestJson: String): String {
+        val req = runCatching { json.decodeFromString<NativeStorageRequest>(requestJson) }
+            .getOrNull() ?: return ""
+        if (req.namespace !in ALLOWED_STORAGE_NAMESPACES) {
+            return if (req.op == "keys") "[]" else ""
+        }
         return when (req.op) {
             "get" -> keyValueStore.get(pluginId, req.namespace, req.key).orEmpty()
             "set" -> {
@@ -442,6 +446,7 @@ class LnReaderJsRuntime(
         const val DEFAULT_TIMEOUT_MS = 45_000L
         const val INSPECT_TIMEOUT_MS = 10_000L
         const val DEFAULT_MAX_CACHED_SESSIONS = 4
+        internal val ALLOWED_STORAGE_NAMESPACES = setOf("storage", "local", "session")
     }
 }
 
