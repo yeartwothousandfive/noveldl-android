@@ -113,6 +113,11 @@ Local version overrides (read by `app/build.gradle.kts`): `APP_VERSION_NAME`,
   commit messages. Use purely fictional placeholder names for examples/mockups.
   Only name third-party software that is an actual component/library/dependency.
 
+## Plans
+
+- Active phased audit & feature roadmap lives in `plans/README.md` (`001`–`021` across Phases 1–6).
+- Execute in phase/dependency order, keep diffs minimal, and update each plan's status row when done.
+
 ## Pre-commit hook
 
 - `.git/hooks/pre-commit` runs `./gradlew lintDebug testDebugUnitTest` and
